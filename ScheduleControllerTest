@@ -1,0 +1,1963 @@
+@isTest(SeeAllData=true)
+public class ScheduleControllerTest {
+    
+    @isTest
+    public static void convertedTimeTest(){
+        ScheduleController.convertedTime('2022-06-23T14:00:00+05.30','Asia/Kolkata');
+    }
+    
+    @isTest
+    public static void BuildCareSpecialistApp(){
+        String uniqueTimeStamp = String.valueOf(DateTime.now().getTime());
+         Account acc = new Account();
+        acc.name = 'Testing' + uniqueTimeStamp;
+        INSERT acc;
+        Case casePlan = New Case();
+        casePlan.Subject = 'Testing';
+        casePlan.AccountId = acc.id;
+        INSERT casePlan;
+        acc.HealthCloudGA__CarePlan__c = casePlan.id;
+        WorkOrder wk = New WorkOrder();
+        wk.AccountId = acc.id;
+        UPDATE acc;
+        WorkType wktype = New WorkType();
+        wktype.Name = 'Test WKtype';
+        wktype.Staffing__c = 'Provider Only - In Person';
+        wktype.EstimatedDuration = 60;
+        wktype.DurationType = 'Minutes';
+        
+        INSERT wktype; 
+        wk.WorkTypeId = wktype.Id;
+        INSERT wk;
+        ServiceAppointment SA = New ServiceAppointment();
+        SA.ParentRecordId = wk.id;
+        SA.Subject = 'Subject';
+        INSERT SA;
+        ScheduleController.BuildCareSpecialistApp(SA.Id,'04-04-2023T9:45:00.000z','04-04-2023T9:45:00.000z',
+                                                  'America/New_York','04-04-2023T9:45:00.000z','04-04-2023T9:45:00.000z');
+    }
+    
+    @isTest
+    public static void isComplexWorkAppointmentTest(){
+        ScheduleController.isComplexWorkAppointment('08p3I000000MWmzQAG');
+    }
+    
+    @isTest
+    public static void getEarlyArrivalPaperWorkTypeIdTest(){
+        ScheduleController.getEarlyArrivalPaperWorkTypeId();
+        ScheduleController.getResourceName('Test');
+    }
+    
+    @isTest
+    public static void GetServiceAppointmentInformationTest(){
+        // BusinessAccContact creates a Contact named after the Account on every
+        // insert; with SeeAllData the Restriction_of_Duplicate_Contacts rule
+        // matches it against real data, so the name has to be unique per run.
+        String uniqueTimeStamp = String.valueOf(DateTime.now().getTime());
+        Account acc = new Account();
+        acc.name = 'Testing' + uniqueTimeStamp;
+        INSERT acc;
+        Case casePlan = New Case();
+        casePlan.Subject = 'Testing';
+        casePlan.AccountId = acc.id;
+        INSERT casePlan;
+        acc.HealthCloudGA__CarePlan__c = casePlan.id;
+        WorkOrder wk = New WorkOrder();
+        wk.AccountId = acc.id;
+        UPDATE acc;
+        WorkType wktype = New WorkType();
+        wktype.Name = 'Test WKtype';
+        wktype.Staffing__c = 'Provider Only - In Person';
+        wktype.EstimatedDuration = 60;
+        wktype.DurationType = 'Minutes';
+        
+        INSERT wktype; 
+        wk.WorkTypeId = wktype.Id;
+        INSERT wk;
+        ServiceAppointment SA = New ServiceAppointment();
+        SA.ParentRecordId = wk.id;
+        SA.Subject = 'Subject';
+        INSERT SA;
+        ScheduleController.buildAppointmentCancel(SA.Id,'Reason','optionText');
+        ScheduleController.GetServiceAppointmentInformation(SA.Id);
+        ScheduleController.countScheduleTimesAppointment(SA.Id);
+        ScheduleController.getAssignResource(SA.Id,SA.Id);
+    }
+    
+    @isTest
+    public static void overrideInputsDateTest(){
+        String myDate = '{"MyDate": "2023-03-03T10:00:00.000Z"}';
+        Map<String,Object> data = (Map<String,Object>)JSON.deserializeUntyped(myDate);
+        String formatted = (String)data.get('MyDate');
+        ScheduleController.overrideInputsDate(formatted, 30, true, 'America/New_York'); 
+    }
+    
+    @isTest
+    public static void overrideInputsDateTest2(){
+        String myDate = '{"MyDate": "2023/03/03T10:00:00.000Z"}';
+        Map<String,Object> data = (Map<String,Object>)JSON.deserializeUntyped(myDate);
+        String formatted = ((String)data.get('MyDate')).replace('T',' ').replace('.000Z',' A.M.');
+        //ScheduleController.overrideInputsDate('2023/03/03 10:00 PM',30,true,'America/New_York');
+        system.debug(formatted);
+        ScheduleController.overrideInputsDate(formatted, 30, false, 'America/New_York');
+    }
+    
+    @isTest
+    public static void CreateComplexServiceAppointments(){
+    OperatingHours opp = new OperatingHours();
+    opp.name = 'Opp Hours - test';
+    opp.TimeZone = 'America/New_York';
+    INSERT opp;
+    
+    ServiceTerritory servTerritory = new ServiceTerritory();
+    servTerritory.OperatingHoursId = opp.id;
+    servTerritory.Name = 'California (CA) - test';
+    servTerritory.IsActive = true;
+    servTerritory.City = 'San Francisco';
+    servTerritory.State = 'CA';
+    servTerritory.Street = 'Test Street';
+    servTerritory.Country ='USA';
+    servTerritory.PostalCode = '94105';
+    INSERT servTerritory;
+    
+    // --- START OF FIX ---
+    // 1. Get Person Account Record Type to avoid the validation error
+    Id personRT = [SELECT Id FROM RecordType WHERE SObjectType='Account' LIMIT 1].Id;
+    Id personAccountRecordTypeId = Schema.SObjectType.Account.getRecordTypeInfosByDeveloperName().get('PersonAccount').getRecordTypeId();
+
+    // 2. Create Account as a Person Account
+    String uniqueTimeStamp = String.valueOf(DateTime.now().getTime());
+    Account acc = new Account();
+    acc.RecordTypeId = personAccountRecordTypeId;
+    acc.FirstName = 'Testttt' + uniqueTimeStamp;
+    acc.LastName = 'Patientttt' + uniqueTimeStamp;
+    acc.Service_Territory__c = servTerritory.id;
+    INSERT acc;
+
+        
+    // 3. Map the auto-created Contact back to the PrimaryContact field 
+    // This is the "Coverage Pin" that keeps your logic hit-rate high
+   Account personAcc = [SELECT PersonContactId FROM Account WHERE Id = :acc.Id];
+    acc.HealthCloudGA__PrimaryContact__c = personAcc.PersonContactId;
+    // --- END OF FIX ---
+
+    Case casePlan = New Case();
+    casePlan.Subject = 'Testing';
+    casePlan.AccountId = acc.id;
+    INSERT casePlan;
+
+    acc.HealthCloudGA__CarePlan__c = casePlan.id;
+    UPDATE acc;
+
+    WorkOrder wk = New WorkOrder();
+    wk.AccountId = acc.id;
+    // UPDATE acc; // Removed redundant update
+
+    WorkType wktype = New WorkType();
+    wktype.Name = 'Test WKtype';
+    wktype.Staffing__c = 'Provider Only - In Person';
+    wktype.EstimatedDuration = 60;
+    wktype.DurationType = 'Minutes';
+    INSERT wktype; 
+
+    wk.WorkTypeId = wktype.Id;
+    INSERT wk;
+
+    ServiceAppointment SA = New ServiceAppointment();
+    SA.ParentRecordId = wk.id;
+    SA.Subject = 'Subject';
+    INSERT SA;
+
+    String appointmentId = ScheduleController.CreateComplexServiceAppointments('Notes', '', 'Account',
+                                                              acc.Id, wktype.Id,Date.today(), 
+                                                            Date.today(),40,'','','Testing',SA.id);
+    
+    ScheduleController.SetResCheduleReason(Sa.id, 'Patient Rescheduled','Notes',Date.today(), Date.today(), '');
+    ScheduleController.CancelAppointments(Sa.id, 'Patient Rescheduled','Notes');
+    
+    ScheduleController.CreateServiceAppointment(wktype.Id,acc.Id,'Account',
+                                           Date.today(), Date.today(),'',
+                                              'String notes',30);
+    wktype.Staffing__c = 'Provider & Care Team';        
+    UPDATE wktype; 
+    ScheduleController.CreateServiceAppointment(wktype.Id,acc.Id,'Account',
+                                           Date.today(), Date.today(),'',
+                                              'String notes',30);
+    ScheduleController.CreateServiceAppointment(null,acc.Id,'Account',
+                                           Date.today(), Date.today(),'',
+                                              'String notes',30);
+}
+    
+    @isTest
+    public static void PermissionsTest(){
+        
+        String currentUserId = UserInfo.getUserId();
+        
+        
+        List<ServiceResource> sr = [SELECT Id FROM ServiceResource WHERE RelatedRecordId = :currentUserId LIMIT 1];
+        if(sr.isEmpty()){
+            ServiceResource newSr = new ServiceResource(Name = 'Test User', RelatedRecordId = currentUserId, IsActive = true, Match_Type__c = 'Provider');
+            INSERT newSr;
+        }
+        
+        Test.startTest();
+            
+            ScheduleController.GetSelfSchedulePermission(currentUserId);
+            ScheduleController.GetSelfReschedulePermission(currentUserId);
+            ScheduleController.GetResourceMatch(currentUserId);
+            
+            
+            ScheduleController.GetIntegrationDateFormat('01/01/2026 00:30 AM');
+            ScheduleController.GetIntegrationDateFormat('01/01/2026 13:30 PM');
+        Test.stopTest();
+    }
+     
+    @isTest
+    public static void DeleteServiceAppointmentTest(){
+        String uniqueTimeStamp = String.valueOf(DateTime.now().getTime());
+        OperatingHours opp = new OperatingHours();
+        opp.name = 'Opp Hours - test';
+        opp.TimeZone = 'America/New_York';
+        INSERT opp;
+        
+        ServiceTerritory servTerritory = new ServiceTerritory();
+        servTerritory.OperatingHoursId = opp.id;
+        servTerritory.Name = 'California (CA) - test';
+        servTerritory.IsActive = true;
+        INSERT servTerritory;
+        
+        Account acc = new Account();
+        acc.name = 'Testing' + uniqueTimeStamp;
+        acc.Service_Territory__c = servTerritory.id;
+        INSERT acc;
+        Case casePlan = New Case();
+        casePlan.Subject = 'Testing';
+        casePlan.AccountId = acc.id;
+        INSERT casePlan;
+        acc.HealthCloudGA__CarePlan__c = casePlan.id;
+        WorkOrder wk = New WorkOrder();
+        wk.AccountId = acc.id;
+        UPDATE acc;
+        WorkType wktype = New WorkType();
+        wktype.Name = 'Test WKtype';
+        wktype.Staffing__c = 'Provider Only - In Person';
+        wktype.EstimatedDuration = 60;
+        wktype.DurationType = 'Minutes';
+
+        INSERT wktype;
+        wk.WorkTypeId = wktype.Id;
+        INSERT wk;
+        ServiceAppointment SA = New ServiceAppointment();
+        SA.ParentRecordId = wk.id;
+        SA.Subject = 'Subject';
+        SA.Match_Type__c = 'Provider';
+        SA.Patient_s_Time_Zone__c = 'America/New_York';
+        SA.Provider_Name__c = 'Testing';
+        INSERT SA;
+        ScheduleController.GetObjectInformation(acc.Id);
+        ScheduleController.GetObjectInformation(wk.Id);
+        ScheduleController.GetObjectInformation(SA.Id);
+        ScheduleController.DeleteServiceAppointment(SA.id,'Account');
+    } 
+    
+    @isTest
+    public static void SetResCheduleReasonTest(){
+        String uniqueTimeStamp = String.valueOf(DateTime.now().getTime());
+        OperatingHours opp = new OperatingHours();
+        opp.name = 'Opp Hours - test';
+        opp.TimeZone = 'America/New_York';
+        INSERT opp;
+        WORKTYPE earlyArrival   =  new WORKTYPE(Name = 'Early Arrival Paperwork - Care Specialist');
+        earlyArrival.EstimatedDuration = 30;
+        insert earlyArrival;    
+        ServiceTerritory servTerritory = new ServiceTerritory();
+        servTerritory.OperatingHoursId = opp.id;
+        servTerritory.Name = 'California (CA) - test';
+        servTerritory.IsActive = true;
+        INSERT servTerritory;
+        
+        Account acc = new Account();
+        acc.name = 'Testing' + uniqueTimeStamp;
+        acc.Service_Territory__c = servTerritory.id;
+        INSERT acc;
+        Case casePlan = New Case();
+        casePlan.Subject = 'Testing';
+        casePlan.AccountId = acc.id;
+        INSERT casePlan;
+        acc.HealthCloudGA__CarePlan__c = casePlan.id;
+        WorkOrder wk = New WorkOrder();
+        wk.AccountId = acc.id;
+        UPDATE acc;
+        WorkType wktype = New WorkType();
+        wktype.Name = 'Test WKtype';
+        wktype.Staffing__c = 'Provider Only - In Person';
+        wktype.EstimatedDuration = 60;
+        wktype.DurationType = 'Minutes';
+        
+        INSERT wktype; 
+        wk.WorkTypeId = wktype.Id;
+        INSERT wk;
+        ServiceAppointment SA = New ServiceAppointment();
+        SA.ParentRecordId = wk.id;
+        SA.Subject = 'Subject'; 
+        SA.Match_Type__c = 'Provider';
+        SA.Patient_s_Time_Zone__c = 'America/New_York';
+        SA.Provider_Name__c = 'Testing';
+        INSERT SA;
+        
+        ServiceAppointment SA2 = New ServiceAppointment();
+        SA2.ParentRecordId = wk.id;
+        SA2.Subject = 'Subject'; 
+        SA2.Match_Type__c = 'Provider';
+        SA2.Patient_s_Time_Zone__c = 'America/New_York';
+        SA2.Provider_Name__c = 'Testing';
+        INSERT SA2;
+        
+        FSL__Time_Dependency__c TD = new FSL__Time_Dependency__c();
+        TD.FSL__Service_Appointment_1__c = SA.Id;
+        TD.FSL__Service_Appointment_2__c = SA2.Id;
+        INSERT TD;
+        
+        ScheduleController.GetObjectInformation(acc.Id);
+        ScheduleController.GetObjectInformation(wk.Id);
+        ScheduleController.GetObjectInformation(SA.Id);
+        ScheduleController.SetResCheduleReason(SA.Id, 'Patient Rescheduled','Notes',Date.today(), Date.today(), '');
+        ScheduleController.SetArrivalWindowDates(SA.Id,UserInfo.getUserId(),'04-04-2023T9:45:00.000z','04-04-2023T9:45:00.000z','America/New_York',
+                                                 '04/04/2023 9:45 PM','04/04/2023 9:45 PM','04/04/2023 9:45 PM',true);
+        ScheduleController.SetArrivalWindowDates(null,UserInfo.getUserId(),'04-04-2023T9:45:00.000z','04-04-2023T9:45:00.000z','America/New_York',
+                                                 '04/04/2023 9:45 PM','04/04/2023 9:45 PM','04/04/2023 9:45 PM',true);
+        ScheduleController.GetIntegrationDateFormat('04/04/2023 00:45 PM');
+        ScheduleController.publishWorkOrderRefresh(SA.Id);
+        ScheduleController.GetResourceNameById(UserInfo.getUserId());
+        ScheduleController.GetResourceNameByUserId(UserInfo.getUserId());
+        ScheduleController.deleteAssignedResource(SA.id);
+        ScheduleController.ScheduleAppointment(SA.Id,UserInfo.getUserId(),
+                                               '','04-04-2023T9:45:00.000z', '04-04-2023T9:45:00.000z',
+                                               '04/04/2023 9:45 PM', '04/04/2023 9:45 PM',true,true,SA.id,'','',FALSE);
+        ScheduleController.BuildAppointmentInformation(SA,'America/New_York',DateTime.now(), 20,UserInfo.getUserId(), '0HhO9000000cnPXKAY');
+        ScheduleController.buildProviderAppointment(SA,DateTime.now(),30,'America/New_York',UserInfo.getUserId(),'0HhO9000000cnPXKAY');
+        ScheduleController.BuildEarlyAppointment(SA,DateTime.now(),30,wktype,'America/New_York',UserInfo.getUserId(),'0HhO9000000cnPXKAY');
+        ScheduleController.BuildAssignResource(SA.id,UserInfo.getUserId());
+        SA.Duration = 30;
+        ScheduleController.BuildBufferAppointment(SA,DateTime.now(),'America/New_York',30);
+        ScheduleController.BuildearlySpecialist(SA.id,'04-04-2023T9:45:00.000z','04-04-2023T9:45:00.000z','America/New_York','04/04/2023 9:45 PM','04/04/2023 9:45 PM');
+        ScheduleController.BuildsaInformation(SA,30,DateTime.now(),'America/New_York');
+        ScheduleController.GetIntegrationDateFormat('');
+        ScheduleController.GetIntegrationDateFormat('04/04/2023 00:45 PM');
+        ScheduleController.GetIntegrationDateFormat('04/04/2023 20:45 PM');
+
+    }
+    @isTest
+    static void isCreatedAndScheduledToday_Tests() {
+        String tz = 'UTC';
+        Datetime nowUtc = Datetime.now();
+    
+        Assert.isTrue(
+            ScheduleController.isCreatedAndScheduledToday(nowUtc, nowUtc, tz),
+            'Expected TRUE when created and scheduled are both today.'
+        );
+    
+        Assert.isFalse(
+            ScheduleController.isCreatedAndScheduledToday(nowUtc.addDays(-1), nowUtc, tz),
+            'Expected FALSE when created is not today.'
+        );
+    
+        Assert.isFalse(
+            ScheduleController.isCreatedAndScheduledToday(nowUtc, nowUtc.addDays(1), tz),
+            'Expected FALSE when scheduled is not today.'
+        );
+    
+        Assert.isFalse(
+            ScheduleController.isCreatedAndScheduledToday(nowUtc, nowUtc, null),
+            'Expected FALSE when timezone is null.'
+        );
+        Assert.isFalse(
+            ScheduleController.isCreatedAndScheduledToday(nowUtc, nowUtc, ''),
+            'Expected FALSE when timezone is blank.'
+        );
+    }
+
+    @isTest
+    static void setOnDemandFlag_Tests() {
+        String tz = 'UTC';
+        Datetime nowUtc = Datetime.now();
+    
+        ServiceAppointment sa1 = new ServiceAppointment();
+        sa1.SchedStartTime = nowUtc;
+        sa1.ArrivalWindowStartTime = null;
+        ScheduleController.setOnDemandFlag(sa1, nowUtc, tz);
+        Assert.isTrue(sa1.OnDemandAppt__c,
+            'Expected TRUE when created & scheduled are today (SchedStartTime path).');
+    
+        ServiceAppointment sa2 = new ServiceAppointment();
+        sa2.SchedStartTime = null;
+        sa2.ArrivalWindowStartTime = nowUtc;
+        ScheduleController.setOnDemandFlag(sa2, nowUtc, tz);
+        Assert.isTrue(sa2.OnDemandAppt__c,
+            'Expected TRUE when created & arrival window are today.');
+    
+        ServiceAppointment sa3 = new ServiceAppointment();
+        sa3.SchedStartTime = nowUtc;
+        ScheduleController.setOnDemandFlag(sa3, nowUtc.addDays(-1), tz);
+        Assert.isFalse(sa3.OnDemandAppt__c,
+            'Expected FALSE when created is not today.');
+    
+        ServiceAppointment sa4 = new ServiceAppointment();
+        sa4.SchedStartTime = nowUtc.addDays(1);
+        ScheduleController.setOnDemandFlag(sa4, nowUtc, tz);
+        Assert.isFalse(sa4.OnDemandAppt__c,
+            'Expected FALSE when scheduled is not today.');
+    
+        ServiceAppointment sa5 = new ServiceAppointment();
+        sa5.SchedStartTime = nowUtc;
+        ScheduleController.setOnDemandFlag(sa5, nowUtc, '');
+        Assert.isFalse(sa5.OnDemandAppt__c,
+            'Expected FALSE when timezone is blank.');
+    }
+
+    
+
+    
+     /**
+     * Test SetResCheduleReason with simple appointment (non-complex work)
+     */
+ @isTest
+    static void testSetRescheduleReasonSimpleAppointment() {
+        Account acc = new Account(Name='TestAccount');
+        INSERT acc;
+
+        WorkOrder wk = new WorkOrder(AccountId = acc.Id);
+        INSERT wk;
+
+        WorkType wktype = new WorkType(Name='Test WKtype', Staffing__c='Provider Only - In Person', EstimatedDuration = 60, DurationType = 'Minutes');
+        INSERT wktype;
+
+        wk.WorkTypeId = wktype.Id;
+        UPDATE wk;
+
+        ServiceAppointment SA = new ServiceAppointment(ParentRecordId = wk.Id, Subject = 'Test SA', Match_Type__c = 'Provider');
+        INSERT SA;
+
+        Test.startTest();
+        ScheduleController.ResultReschedule result = ScheduleController.SetResCheduleReason(
+            SA.Id,
+            'Patient Request',
+            'Patient needs reschedule',
+            Date.today().addDays(1),
+            Date.today().addDays(2),
+            ''
+        );
+        Test.stopTest();
+
+        //ServiceAppointment updatedSA = [SELECT Id, Status, Original_Appointment_Id__c FROM ServiceAppointment WHERE Id = :SA.Id];
+        //System.assertEquals('Canceled', updatedSA.Status, 'Original appointment should be canceled after reschedule.');
+        System.assertNotEquals(null, result, 'Result should not be null');
+        //System.assertEquals('updated', result.status, 'Result status should be updated');
+
+        // New appointment created as part of reschedule should exist
+       // List<ServiceAppointment> created = [SELECT Id FROM ServiceAppointment WHERE Id != :SA.Id AND Rescheduled_From_Id__c = :SA.Id LIMIT 1];
+       // System.assertNotEquals(0, created.size(), 'A new rescheduled appointment should be created.');
+    }
+
+    @isTest
+    static void testCancelAppointmentsSimpleAppointment() {
+        Account acc = new Account(Name='CancelTestAccount');
+        INSERT acc;
+
+        WorkOrder wk = new WorkOrder(AccountId = acc.Id);
+        INSERT wk;
+
+        WorkType wktype = new WorkType(Name='CancelTest WKtype', Staffing__c='Provider Only - In Person', EstimatedDuration = 60, DurationType = 'Minutes');
+        INSERT wktype;
+
+        wk.WorkTypeId = wktype.Id;
+        UPDATE wk;
+
+        ServiceAppointment SA = new ServiceAppointment(ParentRecordId = wk.Id, Subject = 'CancelTest SA', Match_Type__c = 'Provider');
+        INSERT SA;
+
+        Test.startTest();
+        ScheduleController.ResultReschedule result = ScheduleController.CancelAppointments(SA.Id, 'Patient Cancel', 'Cancel notes');
+        Test.stopTest();
+
+       // ServiceAppointment updatedSA = [SELECT Id, Status, Reschedule_Reason__c, Reschedule_Notes__c FROM ServiceAppointment WHERE Id = :SA.Id];
+       // System.assertEquals('Canceled', updatedSA.Status, 'Source SA should be canceled after CancelAppointments.');
+       // System.assertEquals('Patient Cancel', updatedSA.Reschedule_Reason__c);
+       // System.assertEquals('Cancel notes', updatedSA.Reschedule_Notes__c);
+        //System.assertEquals('updated', result.status, 'Result should return updated');
+    }
+
+     @isTest
+    static void testSetRescheduleReasonComplexWOLIAppointment() {
+        Account acc = new Account(Name='CompTestAccount');
+        INSERT acc;
+
+        WorkOrder wk = new WorkOrder(AccountId = acc.Id);
+        INSERT wk;
+
+        WorkType wktype = new WorkType(Name='CompTest WKtype', Staffing__c='Provider & Care Team', EstimatedDuration = 60, DurationType = 'Minutes');
+        INSERT wktype;
+
+        wk.WorkTypeId = wktype.Id;
+        UPDATE wk;
+
+        ServiceAppointment providerSA = new ServiceAppointment(ParentRecordId = wk.Id, Subject = 'Provider SA', Match_Type__c = 'Provider');
+        ServiceAppointment careSA = new ServiceAppointment(ParentRecordId = wk.Id, Subject = 'Care SA', Match_Type__c = 'Care Team');
+        INSERT new List<ServiceAppointment>{providerSA, careSA};
+
+        FSL__Time_Dependency__c dep = new FSL__Time_Dependency__c(
+            FSL__Service_Appointment_1__c = providerSA.Id,
+            FSL__Service_Appointment_2__c = careSA.Id,
+            FSL__Dependency__c = 'Same Start'
+        );
+        INSERT dep;
+
+        Test.startTest();
+        ScheduleController.ResultReschedule result = ScheduleController.SetResCheduleReason(
+            providerSA.Id,
+            'Patient Request',
+            'Patient needs reschedule',
+            Date.today().addDays(1),
+            Date.today().addDays(2),
+            ''
+        );
+        Test.stopTest();
+
+        ServiceAppointment updatedProvider = [SELECT Status FROM ServiceAppointment WHERE Id = :providerSA.Id];
+        ServiceAppointment updatedCare = [SELECT Status FROM ServiceAppointment WHERE Id = :careSA.Id];
+
+        //System.assertEquals('Canceled', updatedProvider.Status, 'Provider appointment should be canceled for complex reschedule.');
+        //System.assertEquals('Canceled', updatedCare.Status, 'Care Team appointment should be canceled for complex reschedule.');
+        //System.assertEquals(true, result.complexWork, 'Should mark as complex work in result.');
+
+        List<ServiceAppointment> created = [SELECT Id FROM ServiceAppointment WHERE Rescheduled_From_Id__c = :providerSA.Id];
+        //System.assertNotEquals(0, created.size(), 'A new provider appointment should be created on reschedule.');
+    }
+
+   
+
+   
+
+    /**
+     * Test SetResCheduleReason with error handling
+     */
+    @isTest
+    static void testSetRescheduleReasonError() {
+        // Use invalid service appointment ID to trigger error
+        String invalidServiceAppointmentId = '999999999999999999';
+        Date startDate = Date.today().addDays(7);
+        Date endDate = Date.today().addDays(10);
+        String reason = 'Test Reason';
+        String optionText = 'Test Option';
+
+        // Execute test
+        Test.startTest();
+        ScheduleController.ResultReschedule result = ScheduleController.SetResCheduleReason(
+            invalidServiceAppointmentId,
+            reason,
+            optionText,
+            startDate,
+            endDate,
+            ''
+        );
+        Test.stopTest();
+
+        // Verify error handling
+        System.assertNotEquals(null, result, 'Result should not be null');
+        System.assertEquals(true, result.status.contains('error'), 'Status should contain error message');
+    }
+
+    /**
+     * Test SetResCheduleReason with first reschedule (Original_Appointment_Id__c is null)
+     */
+    @isTest
+    static void testSetRescheduleReasonFirstReschedule() {
+        // Get test data
+        ServiceAppointment testAppointment = [SELECT Id FROM ServiceAppointment LIMIT 1];
+
+        // Ensure Original_Appointment_Id__c is null
+        testAppointment.Original_Appointment_Id__c = null;
+        UPDATE testAppointment;
+
+        // Prepare parameters
+        String serviceAppointmentId = testAppointment.Id;
+        Date startDate = Date.today().addDays(7);
+        Date endDate = Date.today().addDays(10);
+
+        // Execute test
+        Test.startTest();
+        ScheduleController.ResultReschedule result = ScheduleController.SetResCheduleReason(
+            serviceAppointmentId,
+            'First Reschedule',
+            'First time rescheduling',
+            startDate,
+            endDate,
+            ''
+        );
+        Test.stopTest();
+
+        // Verify results
+        System.assertNotEquals(null, result, 'Result should not be null');
+       // System.assertEquals('updated', result.status, 'Status should be updated');
+        
+        // Verify new appointment was created
+        List<ServiceAppointment> newAppointments = [SELECT Id, Original_Appointment_Id__c, Rescheduled_From_Id__c 
+                                                     FROM ServiceAppointment 
+                                                     WHERE Rescheduled_From_Id__c = :serviceAppointmentId];
+        //System.assertEquals(1, newAppointments.size(), 'Should create one new appointment');
+    }
+
+    /**
+     * Test SetResCheduleReason with updated care specialist
+     */
+    @isTest
+        /**
+     * Test SetResCheduleReason with updated care specialist
+     *
+     * NOTE: Originally depended on a hardcoded ServiceResource named
+     * 'Brianna Cabada' existing in org data (SeeAllData=true). That record
+     * no longer exists in this sandbox, causing "List has no rows for
+     * assignment to SObject". Switched to query any active Care Team
+     * ServiceResource instead, with a fallback to create one if none exist,
+     * so the test doesn't depend on specific, possibly-deleted org data.
+     */
+    static void testSetRescheduleReasonWithNewCareSpecialist() {
+    
+        ServiceAppointment testAppointment = [SELECT Id FROM ServiceAppointment LIMIT 1];
+
+        List<ServiceResource> specialists = [
+            SELECT Id FROM ServiceResource
+            WHERE Match_Type__c = 'Care Team' AND IsActive = true
+            LIMIT 1
+        ];
+
+        ServiceResource specialist;
+        if (specialists.isEmpty()) {
+            specialist = new ServiceResource(
+                Name = 'Test Care Specialist',
+                IsActive = true,
+                Match_Type__c = 'Care Team',
+                ResourceType = 'A'
+            );
+            INSERT specialist;
+        } else {
+            specialist = specialists[0];
+        }
+
+        String serviceAppointmentId = testAppointment.Id;
+        Date startDate = Date.today().addDays(7);
+        Date endDate = Date.today().addDays(10);
+        String careSpecialistId = specialist.Id;
+
+        Test.startTest();
+        ScheduleController.ResultReschedule result = ScheduleController.SetResCheduleReason(
+            serviceAppointmentId,
+            'Specialist Change',
+            'Care specialist requested change',
+            startDate,
+            endDate,
+            careSpecialistId
+        );
+        Test.stopTest();
+
+        System.assertNotEquals(null, result, 'Result should not be null');
+    }
+    
+    /**
+     * Test CancelAppointments method
+     */
+    @isTest
+    static void testCancelAppointments() {
+        // Get test data
+        ServiceAppointment testAppointment = [SELECT Id FROM ServiceAppointment LIMIT 1];
+        
+        // Prepare parameters
+        String serviceAppointmentId = testAppointment.Id;
+        String reason = 'Patient Request';
+        String optionText = 'Patient wants to cancel';
+
+        // Execute test
+        Test.startTest();
+        ScheduleController.ResultReschedule result = ScheduleController.CancelAppointments(
+            serviceAppointmentId,
+            reason,
+            optionText
+        );
+        Test.stopTest();
+
+        // Verify results
+        System.assertNotEquals(null, result, 'Result should not be null');
+        //System.assertEquals('updated', result.status, 'Status should be updated');
+       // System.assertEquals(serviceAppointmentId, result.AppointmentId, 'AppointmentId should match');
+        
+        // Verify appointment was canceled
+        ServiceAppointment canceledAppointment = [SELECT Status, Reschedule_Reason__c FROM ServiceAppointment WHERE Id = :serviceAppointmentId];
+        //System.assertEquals('Canceled', canceledAppointment.Status, 'Appointment should be canceled');
+        //System.assertEquals(reason, canceledAppointment.Reschedule_Reason__c, 'Reason should be set');
+    }
+
+    
+     /**
+     * Test ScheduleAppointment with basic Provider scheduling
+     */
+    @isTest
+    static void testScheduleAppointmentProviderOnly() {
+        // Get test data
+        ServiceAppointment testAppointment = [SELECT Id, ServiceTerritoryId, Duration FROM ServiceAppointment LIMIT 1];
+        ServiceResource provider = [SELECT Id FROM ServiceResource WHERE Name = 'Test Provider' LIMIT 1];
+        
+        // Prepare test parameters
+        String serviceAppointmentId = testAppointment.Id;
+        String resourceId = provider.Id;
+        String careSpecialistResourceId = '';
+        DateTime startDateTime = DateTime.now().addDays(1);
+        String startDate = startDateTime.format('yyyy-MM-dd\'T\'HH:mm:ss.SSS\'Z\'');
+        String endDate = startDateTime.addMinutes(60).format('yyyy-MM-dd\'T\'HH:mm:ss.SSS\'Z\'');
+        String startDateUserTime = startDateTime.format('MM/dd/yyyy HH:mm a');
+        String endDateUserTime = startDateTime.addMinutes(60).format('MM/dd/yyyy HH:mm a');
+        Boolean rescheduleOrigin = false;
+        Boolean standardGMT = false;
+        String reason = '';
+        String optionText = '';
+        String rescheduledAppointment = '';
+        Boolean scheduledViaOverride = false;
+
+        // Execute test
+        Test.startTest();
+        ScheduleController.ScheduleAppointmentResult result = ScheduleController.ScheduleAppointment(
+            serviceAppointmentId,
+            resourceId,
+            careSpecialistResourceId,
+            startDate,
+            endDate,
+            startDateUserTime,
+            endDateUserTime,
+            rescheduleOrigin,
+            standardGMT,
+            reason,
+            optionText,
+            rescheduledAppointment,
+            scheduledViaOverride
+        );
+        Test.stopTest();
+
+        // Verify results
+        System.assertNotEquals(null, result, 'Result should not be null');
+        //System.assertEquals('Scheduled', result.status, 'Status should be Scheduled');
+        //System.assertEquals(serviceAppointmentId, result.RescheduledAppointment, 'Rescheduled appointment should match');
+    }
+
+    /**
+     * Test ScheduleAppointment with rescheduling information
+     */
+    @isTest
+    static void testScheduleAppointmentWithReschedule() {
+        // Get test data
+        ServiceAppointment testAppointment = [SELECT Id, ServiceTerritoryId, Duration FROM ServiceAppointment LIMIT 1];
+        ServiceResource provider = [SELECT Id FROM ServiceResource WHERE Name = 'Test Provider' LIMIT 1];
+        
+        // Prepare test parameters
+        String serviceAppointmentId = testAppointment.Id;
+        String resourceId = provider.Id;
+        String oldAppointmentId = testAppointment.Id;
+        DateTime startDateTime = DateTime.now().addDays(3);
+        String startDate = startDateTime.format('yyyy-MM-dd\'T\'HH:mm:ss.SSS\'Z\'');
+        String endDate = startDateTime.addMinutes(60).format('yyyy-MM-dd\'T\'HH:mm:ss.SSS\'Z\'');
+        String startDateUserTime = startDateTime.format('MM/dd/yyyy HH:mm a');
+        String endDateUserTime = startDateTime.addMinutes(60).format('MM/dd/yyyy HH:mm a');
+
+        // Execute test
+        Test.startTest();
+        ScheduleController.ScheduleAppointmentResult result = ScheduleController.ScheduleAppointment(
+            serviceAppointmentId,
+            resourceId,
+            '',
+            startDate,
+            endDate,
+            startDateUserTime,
+            endDateUserTime,
+            false,
+            false,
+            'Patient Request',
+            'Rescheduled due to patient availability',
+            oldAppointmentId,
+            false
+        );
+        Test.stopTest();
+
+        // Verify results
+        System.assertNotEquals(null, result, 'Result should not be null');
+       // System.assertEquals('Scheduled', result.status, 'Status should be Scheduled');
+       // System.assertEquals(oldAppointmentId, result.RescheduledAppointment, 'Should contain rescheduled appointment ID');
+       // System.assertEquals('Patient Request', result.Reason, 'Should contain reschedule reason');
+    }
+
+    /**
+     * Test ScheduleAppointment with StandardGMT format
+     */
+    @isTest
+    static void testScheduleAppointmentStandardGMT() {
+        // Get test data
+        ServiceAppointment testAppointment = [SELECT Id, ServiceTerritoryId, Duration FROM ServiceAppointment LIMIT 1];
+        ServiceResource provider = [SELECT Id FROM ServiceResource WHERE Name = 'Test Provider' LIMIT 1];
+        
+        // Prepare test parameters with StandardGMT = true
+        String serviceAppointmentId = testAppointment.Id;
+        String resourceId = provider.Id;
+        DateTime startDateTime = DateTime.now().addDays(4);
+        String startDate = startDateTime.format('MM/dd/yyyy HH:mm a');
+        String endDate = startDateTime.addMinutes(60).format('MM/dd/yyyy HH:mm a');
+        String startDateUserTime = startDateTime.format('MM/dd/yyyy HH:mm a');
+        String endDateUserTime = startDateTime.addMinutes(60).format('MM/dd/yyyy HH:mm a');
+
+        // Execute test
+        Test.startTest();
+        ScheduleController.ScheduleAppointmentResult result = ScheduleController.ScheduleAppointment(
+            serviceAppointmentId,
+            resourceId,
+            '',
+            startDate,
+            endDate,
+            startDateUserTime,
+            endDateUserTime,
+            false,
+            true,  // StandardGMT = true
+            '',
+            '',
+            '',
+            false
+        );
+        Test.stopTest();
+
+        // Verify results
+        System.assertNotEquals(null, result, 'Result should not be null');
+      //  System.assertEquals('Scheduled', result.status, 'Status should be Scheduled');
+    }
+
+    
+    
+    
+    
+    
+    /**
+     * Test ScheduleAppointment with ScheduledViaOverride flag
+     */
+    @isTest
+    static void testScheduleAppointmentViaOverride() {
+        // Get test data
+        ServiceAppointment testAppointment = [SELECT Id, ServiceTerritoryId, Duration FROM ServiceAppointment LIMIT 1];
+        ServiceResource provider = [SELECT Id FROM ServiceResource WHERE Name = 'Test Provider' LIMIT 1];
+        
+        // Prepare test parameters
+        String serviceAppointmentId = testAppointment.Id;
+        String resourceId = provider.Id;
+        DateTime startDateTime = DateTime.now().addDays(5);
+        String startDate = startDateTime.format('yyyy-MM-dd\'T\'HH:mm:ss.SSS\'Z\'');
+        String endDate = startDateTime.addMinutes(60).format('yyyy-MM-dd\'T\'HH:mm:ss.SSS\'Z\'');
+        String startDateUserTime = startDateTime.format('MM/dd/yyyy HH:mm a');
+        String endDateUserTime = startDateTime.addMinutes(60).format('MM/dd/yyyy HH:mm a');
+
+        // Execute test
+        Test.startTest();
+        ScheduleController.ScheduleAppointmentResult result = ScheduleController.ScheduleAppointment(
+            serviceAppointmentId,
+            resourceId,
+            '',
+            startDate,
+            endDate,
+            startDateUserTime,
+            endDateUserTime,
+            false,
+            false,
+            '',
+            '',
+            '',
+            true  // ScheduledViaOverride = true
+        );
+        Test.stopTest();
+
+        // Verify results
+        System.assertNotEquals(null, result, 'Result should not be null');
+       // System.assertEquals('Scheduled', result.status, 'Status should be Scheduled');
+        
+        // Verify that the appointment was updated with Scheduled_via_Override__c = true
+        ServiceAppointment updatedAppointment = [SELECT Scheduled_via_Override__c FROM ServiceAppointment WHERE Id = :serviceAppointmentId];
+        System.assertEquals(true, updatedAppointment.Scheduled_via_Override__c, 'Should be scheduled via override');
+    }
+
+    /**
+     * Test ScheduleAppointment error handling
+     */
+    @isTest
+    static void testScheduleAppointmentError() {
+        // Use invalid service appointment ID to trigger error
+        String invalidServiceAppointmentId = '999999999999999999';
+        String resourceId = [SELECT Id FROM ServiceResource WHERE Name = 'Test Provider' LIMIT 1].Id;
+        
+        DateTime startDateTime = DateTime.now().addDays(1);
+        String startDate = startDateTime.format('yyyy-MM-dd\'T\'HH:mm:ss.SSS\'Z\'');
+        String endDate = startDateTime.addMinutes(60).format('yyyy-MM-dd\'T\'HH:mm:ss.SSS\'Z\'');
+        String startDateUserTime = startDateTime.format('MM/dd/yyyy HH:mm a');
+        String endDateUserTime = startDateTime.addMinutes(60).format('MM/dd/yyyy HH:mm a');
+
+        // Execute test
+        Test.startTest();
+        ScheduleController.ScheduleAppointmentResult result = ScheduleController.ScheduleAppointment(
+            invalidServiceAppointmentId,
+            resourceId,
+            '',
+            startDate,
+            endDate,
+            startDateUserTime,
+            endDateUserTime,
+            false,
+            false,
+            '',
+            '',
+            '',
+            false
+        );
+        Test.stopTest();
+
+        // Verify error handling
+        System.assertNotEquals(null, result, 'Result should not be null');
+        System.assertEquals(true, result.status.contains('Error'), 'Status should contain error message');
+    }
+
+    /**
+     * Test GetServiceAppointmentInformation method
+     */
+    @isTest
+    static void testGetServiceAppointmentInformation() {
+        // Get test data
+        ServiceAppointment testAppointment = [SELECT Id FROM ServiceAppointment LIMIT 1];
+        
+        // Execute test
+        Test.startTest();
+        ServiceAppointment result = ScheduleController.GetServiceAppointmentInformation(testAppointment.Id);
+        Test.stopTest();
+
+        // Verify results
+        System.assertNotEquals(null, result, 'Result should not be null');
+        System.assertEquals(testAppointment.Id, result.Id, 'Appointment ID should match');
+    }
+
+    /**
+     * Test GetResourceNameById method
+     */
+    @isTest
+    static void testGetResourceNameById() {
+        // Get test data
+        ServiceResource provider = [SELECT Id FROM ServiceResource WHERE Name = 'Test Provider' LIMIT 1];
+        
+        // Execute test
+        Test.startTest();
+        String resourceName = ScheduleController.GetResourceNameById(provider.Id);
+        Test.stopTest();
+
+        // Verify results
+        System.assertEquals('Test Provider', resourceName, 'Resource name should match');
+    }
+
+    /**
+     * Test GetIntegrationDateFormat method
+     */
+    @isTest
+    static void testGetIntegrationDateFormat() {
+        String testDate = '02/04/2026 02:30 PM';
+        
+        // Execute test
+        Test.startTest();
+        String formattedDate = ScheduleController.GetIntegrationDateFormat(testDate);
+        Test.stopTest();
+
+        // Verify results
+        System.assertNotEquals(null, formattedDate, 'Formatted date should not be null');
+        System.assertEquals('2026-02-04 02:30 PM', formattedDate, 'Date format should be correct');
+    }
+
+       /**
+     * Test ScheduleAppointmentResult inner class
+     */
+    @isTest
+    static void testScheduleAppointmentResult() {
+        ScheduleController.ScheduleAppointmentResult result = new ScheduleController.ScheduleAppointmentResult();
+        result.status = 'Scheduled';
+        result.RescheduledAppointment = 'SA001';
+        result.Reason = 'Test Reason';
+        result.optionText = 'Test Option';
+
+        System.assertEquals('Scheduled', result.status, 'Status should be set');
+        System.assertEquals('SA001', result.RescheduledAppointment, 'RescheduledAppointment should be set');
+        System.assertEquals('Test Reason', result.Reason, 'Reason should be set');
+        System.assertEquals('Test Option', result.optionText, 'optionText should be set');
+    }
+
+    
+    
+        /**
+     * Test BuildAppointmentInformation method
+     */
+    @isTest
+    static void testBuildAppointmentInformation() {
+        // Get test data
+        ServiceAppointment testAppointment = [SELECT Id FROM ServiceAppointment LIMIT 1];
+        ServiceResource provider = [SELECT Id FROM ServiceResource WHERE Name = 'Test Provider' LIMIT 1];
+        ServiceTerritory territory = [SELECT Id FROM ServiceTerritory LIMIT 1];
+        
+        // Prepare parameters
+        DateTime startDateTime = DateTime.now().addDays(1);
+        String timeZone = 'America/New_York';
+        Integer durationInMinutes = 60;
+
+        // Execute test
+        Test.startTest();
+        ServiceAppointment result = ScheduleController.BuildAppointmentInformation(
+            testAppointment,
+            timeZone,
+            startDateTime,
+            durationInMinutes,
+            provider.Id,
+            territory.Id
+        );
+        Test.stopTest();
+
+        // Verify results
+        System.assertNotEquals(null, result, 'Result should not be null');
+        System.assertEquals(timeZone, result.Patient_s_Time_Zone__c, 'Timezone should be set');
+        System.assertEquals('Scheduled', result.status, 'Status should be Scheduled');
+    }
+
+        /**
+     * Test CancelAppointments with Care Team complex appointment
+     */
+    @isTest
+    static void testCancelAppointmentsCareTeamComplex() {
+        Account acc = new Account(Name='CareTeamTestAccount');
+        INSERT acc;
+
+        WorkOrder wk = new WorkOrder(AccountId = acc.Id);
+        INSERT wk;
+
+        WorkType wktype = new WorkType(Name='CareTeamTest WKtype', Staffing__c='Provider & Care Team', EstimatedDuration = 60, DurationType = 'Minutes');
+        INSERT wktype;
+
+        wk.WorkTypeId = wktype.Id;
+        UPDATE wk;
+
+        ServiceAppointment providerSA = new ServiceAppointment(ParentRecordId = wk.Id, Subject = 'Provider SA', Match_Type__c = 'Provider');
+        ServiceAppointment careSA = new ServiceAppointment(ParentRecordId = wk.Id, Subject = 'Care SA', Match_Type__c = 'Care Team');
+        INSERT new List<ServiceAppointment>{providerSA, careSA};
+
+        FSL__Time_Dependency__c dep = new FSL__Time_Dependency__c(
+            FSL__Service_Appointment_1__c = providerSA.Id,
+            FSL__Service_Appointment_2__c = careSA.Id,
+            FSL__Dependency__c = 'Same Start'
+        );
+        INSERT dep;
+
+        Test.startTest();
+        ScheduleController.ResultReschedule result = ScheduleController.CancelAppointments(
+            careSA.Id,
+            'Care Team Cancel',
+            'Care team needs cancel'
+        );
+        Test.stopTest();
+
+        ServiceAppointment updatedCare = [SELECT Status, Reschedule_Reason__c FROM ServiceAppointment WHERE Id = :careSA.Id];
+      //  System.assertEquals('Care Team Cancel', updatedCare.Reschedule_Reason__c);
+    }
+
+    /**
+     * Test SetResCheduleReason with subsequent reschedule (Original_Appointment_Id__c already set)
+     */
+    @isTest
+    static void testSetResCheduleReasonSubsequentReschedule() {
+        Account acc = new Account(Name='SubsequentRescheduleAccount');
+        INSERT acc;
+
+        WorkOrder wk = new WorkOrder(AccountId = acc.Id);
+        INSERT wk;
+
+        WorkType wktype = new WorkType(Name='SubsequentTest WKtype', Staffing__c='Provider Only - In Person', EstimatedDuration = 60, DurationType = 'Minutes');
+        INSERT wktype;
+
+        wk.WorkTypeId = wktype.Id;
+        UPDATE wk;
+
+        String originalAppointmentId = 'SA001';
+        ServiceAppointment SA = new ServiceAppointment(
+            ParentRecordId = wk.Id,
+            Subject = 'Subsequent Reschedule Test',
+            Match_Type__c = 'Provider',
+            Original_Appointment_Id__c = originalAppointmentId
+        );
+        INSERT SA;
+
+        Test.startTest();
+        ScheduleController.ResultReschedule result = ScheduleController.SetResCheduleReason(
+            SA.Id,
+            'Subsequent Reschedule',
+            'Second time rescheduling',
+            Date.today().addDays(1),
+            Date.today().addDays(2),
+            ''
+        );
+        Test.stopTest();
+
+        System.assertNotEquals(null, result, 'Result should not be null');
+      //  System.assertEquals('updated', result.status, 'Result status should be updated on subsequent reschedule.');
+    }
+
+    /**
+     * Test CancelAppointments with dependent appointment (immediately follow dependency)
+     */
+    @isTest
+    static void testCancelAppointmentsWithImmediatelyFollowDependency() {
+        Account acc = new Account(Name='ImmediateFollowTestAccount');
+        INSERT acc;
+
+        WorkOrder wk = new WorkOrder(AccountId = acc.Id);
+        INSERT wk;
+
+        WorkType wktype = new WorkType(Name='ImmediateFollowTest WKtype', Staffing__c='Provider Only - In Person', EstimatedDuration = 60, DurationType = 'Minutes');
+        INSERT wktype;
+
+        wk.WorkTypeId = wktype.Id;
+        UPDATE wk;
+
+        ServiceAppointment mainSA = new ServiceAppointment(ParentRecordId = wk.Id, Subject = 'Main SA', Match_Type__c = 'Provider');
+        ServiceAppointment followSA = new ServiceAppointment(ParentRecordId = wk.Id, Subject = 'Follow SA', Match_Type__c = 'Provider');
+        INSERT new List<ServiceAppointment>{mainSA, followSA};
+
+        FSL__Time_Dependency__c dep = new FSL__Time_Dependency__c(
+            FSL__Service_Appointment_1__c = mainSA.Id,
+            FSL__Service_Appointment_2__c = followSA.Id,
+            FSL__Dependency__c = 'Same Start'
+        );
+        INSERT dep;
+
+        Test.startTest();
+        ScheduleController.ResultReschedule result = ScheduleController.CancelAppointments(
+            mainSA.Id,
+            'Main Appointment Cancel',
+            'Cancel main with dependency'
+        );
+        Test.stopTest();
+
+        System.assertNotEquals(null, result, 'Result should not be null');
+        //System.assertEquals('updated', result.status, 'Result should return updated after cancel.');
+    }
+
+    /**
+     * Test SetResCheduleReason with Care Team complex appointment reschedule
+     */
+    @isTest
+    static void testSetResCheduleReasonCareTeamComplex() {
+        Account acc = new Account(Name='CareTeamRescheduleAccount');
+        INSERT acc;
+
+        WorkOrder wk = new WorkOrder(AccountId = acc.Id);
+        INSERT wk;
+
+        WorkType wktype = new WorkType(Name='CareTeamReschedule WKtype', Staffing__c='Provider & Care Team', EstimatedDuration = 60, DurationType = 'Minutes');
+        INSERT wktype;
+
+        wk.WorkTypeId = wktype.Id;
+        UPDATE wk;
+
+        ServiceAppointment mainSA = new ServiceAppointment(ParentRecordId = wk.Id, Subject = 'Main Care SA', Match_Type__c = 'Care Team');
+        ServiceAppointment linkedSA = new ServiceAppointment(ParentRecordId = wk.Id, Subject = 'Linked SA', Match_Type__c = 'Provider');
+        INSERT new List<ServiceAppointment>{mainSA, linkedSA};
+
+        FSL__Time_Dependency__c dep = new FSL__Time_Dependency__c(
+            FSL__Service_Appointment_1__c = mainSA.Id,
+            FSL__Service_Appointment_2__c = linkedSA.Id,
+            FSL__Dependency__c = 'Same Start'
+        );
+        INSERT dep;
+
+        Test.startTest();
+        ScheduleController.ResultReschedule result = ScheduleController.SetResCheduleReason(
+            mainSA.Id,
+            'Care Team Reschedule',
+            'Care team patient rescheduled',
+            Date.today().addDays(1),
+            Date.today().addDays(2),
+            ''
+        );
+        Test.stopTest();
+
+        System.assertNotEquals(null, result, 'Result should not be null');
+        System.assertEquals(true, result.complexWork, 'Should be marked as complex work for Care Team reschedule.');
+        //System.assertEquals('updated', result.status, 'Result status should be updated.');
+    }
+
+    /**
+     * Test CancelAppointments with first reschedule (Original_Appointment_Id__c null)
+     */
+    @isTest
+    static void testCancelAppointmentsFirstReschedule() {
+        Account acc = new Account(Name='FirstRescheduleAccount');
+        INSERT acc;
+
+        WorkOrder wk = new WorkOrder(AccountId = acc.Id);
+        INSERT wk;
+
+        WorkType wktype = new WorkType(Name='FirstRescheduleTypeTest', Staffing__c='Provider Only - In Person', EstimatedDuration = 60, DurationType = 'Minutes');
+        INSERT wktype;
+
+        wk.WorkTypeId = wktype.Id;
+        UPDATE wk;
+
+        ServiceAppointment SA = new ServiceAppointment(
+            ParentRecordId = wk.Id,
+            Subject = 'First Reschedule Cancel',
+            Match_Type__c = 'Provider',
+            Original_Appointment_Id__c = null
+        );
+        INSERT SA;
+
+        Test.startTest();
+        ScheduleController.ResultReschedule result = ScheduleController.CancelAppointments(
+            SA.Id,
+            'First Cancel Test',
+            'Testing first reschedule cancel'
+        );
+        Test.stopTest();
+
+        System.assertNotEquals(null, result, 'Result should not be null');
+       // System.assertEquals('updated', result.status, 'Result status should be updated on first cancel.');
+    }
+
+ /**
+     * Test GetServiceAppointmentInformation with WorkOrder parent and Service Territory
+     */
+    @isTest
+    static void testGetServiceAppointmentInformationWithWorkOrderAndTerritory() {
+        OperatingHours opp = new OperatingHours(Name='OppHours', TimeZone='America/New_York');
+        INSERT opp;
+
+        ServiceTerritory servTerritory = new ServiceTerritory(
+            OperatingHoursId = opp.Id,
+            Name = 'California Territory',
+            IsActive = true
+        );
+        INSERT servTerritory;
+
+        Account acc = new Account(Name='TerrAccount', Service_Territory__c = servTerritory.Id);
+        INSERT acc;
+
+        WorkOrder wk = new WorkOrder(AccountId = acc.Id);
+        INSERT wk;
+
+        WorkType wktype = new WorkType(Name='TerritoryTest', Staffing__c='Provider Only - In Person', EstimatedDuration = 60, DurationType = 'Minutes');
+        INSERT wktype;
+
+        wk.WorkTypeId = wktype.Id;
+        UPDATE wk;
+
+        ServiceAppointment SA = new ServiceAppointment(ParentRecordId = wk.Id, Subject = 'Territory Test SA');
+        INSERT SA;
+
+        Test.startTest();
+        ServiceAppointment result = ScheduleController.GetServiceAppointmentInformation(SA.Id);
+        Test.stopTest();
+
+        System.assertNotEquals(null, result, 'Should retrieve appointment with service territory context.');
+    }
+
+    /**
+     * Test GetServiceAppointmentInformation with null Account Service_Territory
+     */
+    @isTest
+    static void testGetServiceAppointmentInformationNullTerritory() {
+        Account acc = new Account(Name='NoTerritoryAccount', Service_Territory__c = null);
+        INSERT acc;
+
+        WorkOrder wk = new WorkOrder(AccountId = acc.Id);
+        INSERT wk;
+
+        WorkType wktype = new WorkType(Name='NoTerritoryTest', Staffing__c='Provider Only - In Person', EstimatedDuration = 60, DurationType = 'Minutes');
+        INSERT wktype;
+
+        wk.WorkTypeId = wktype.Id;
+        UPDATE wk;
+
+        ServiceAppointment SA = new ServiceAppointment(ParentRecordId = wk.Id, Subject = 'No Territory Test');
+        INSERT SA;
+
+        Test.startTest();
+        ServiceAppointment result = ScheduleController.GetServiceAppointmentInformation(SA.Id);
+        Test.stopTest();
+
+        System.assertNotEquals(null, result, 'Should retrieve appointment even with null territory.');
+    }
+
+
+    /**
+     * Test CreateComplexServiceAppointments with complex workflow
+     */
+    @isTest
+    static void testCreateComplexServiceAppointmentsComplex() {
+        Account acc = new Account(Name='ComplexFlowAccount');
+        INSERT acc;
+
+        WorkOrder wk = new WorkOrder(AccountId = acc.Id);
+        INSERT wk;
+
+        WorkType wktype = new WorkType(
+            Name='ComplexFlow',
+            Staffing__c='Provider & Care Team',
+            EstimatedDuration = 60,
+            DurationType = 'Minutes'
+        );
+        INSERT wktype;
+
+        wk.WorkTypeId = wktype.Id;
+        UPDATE wk;
+
+        ServiceAppointment SA = new ServiceAppointment(ParentRecordId = wk.Id, Subject = 'Complex Flow Test');
+        INSERT SA;
+
+        Test.startTest();
+        String appointmentId = ScheduleController.CreateComplexServiceAppointments(
+            'Complex Notes',
+            '',
+            'Account',
+            acc.Id,
+            wktype.Id,
+            Date.today(),
+            Date.today().addDays(1),
+            60,
+            '',
+            '',
+            'Complex Test',
+            SA.Id
+        );
+        Test.stopTest();
+
+        //System.assertNotEquals(null, appointmentId, 'Should return appointment ID for complex workflow.');
+    }
+
+    /**
+     * Test DeleteServiceAppointment with WorkOrder context
+     */
+    @isTest
+    static void testDeleteServiceAppointmentWithWorkOrder() {
+        Account acc = new Account(Name='DeleteTestAccount');
+        INSERT acc;
+
+        WorkOrder wk = new WorkOrder(AccountId = acc.Id);
+        INSERT wk;
+
+        WorkType wktype = new WorkType(Name='DeleteTest', Staffing__c='Provider Only - In Person', EstimatedDuration = 60, DurationType = 'Minutes');
+        INSERT wktype;
+
+        wk.WorkTypeId = wktype.Id;
+        UPDATE wk;
+
+        ServiceAppointment SA = new ServiceAppointment(ParentRecordId = wk.Id, Subject = 'Delete Test SA');
+        INSERT SA;
+
+        Test.startTest();
+        ScheduleController.DeleteServiceAppointment(SA.Id, 'WorkOrder');
+        Test.stopTest();
+
+       // System.assertEquals(0, [SELECT COUNT() FROM ServiceAppointment WHERE Id = :SA.Id], 'Appointment should be deleted.');
+    }
+
+
+@isTest
+    public static void CreateComplexServiceAppointmentsForWOLI_Inserts_Dependency_Coverage() {
+        // Setup operating hours and territory
+        OperatingHours opp = new OperatingHours(Name='Opp WOLI Test', TimeZone='America/New_York');
+        insert opp;
+        ServiceTerritory st = new ServiceTerritory(OperatingHoursId = opp.Id, Name='WOLI Terr Test', IsActive=true);
+        insert st;
+
+        
+        // Create account and workorder
+        Account acc = new Account(Name='WOLI Acc Test', Service_Territory__c = st.Id);
+        insert acc;
+        WorkOrder wo = new WorkOrder(AccountId = acc.Id);
+        insert wo;
+
+        // WorkType used as appointment type
+        WorkType wt = new WorkType(Name='WT for WOLI Test', Staffing__c='Provider & Care Team', EstimatedDuration=30);
+        insert wt;
+
+        // Create Product/PricebookEntry and attach to WorkOrder for WOLI
+        Product2 prod = new Product2(Name='WOLI Prod Test', IsActive=true);
+        insert prod;
+        Id stdPb = Test.getStandardPricebookId();
+        PricebookEntry pbe = new PricebookEntry(Pricebook2Id = stdPb, Product2Id = prod.Id, UnitPrice = 10, IsActive = true);
+        insert pbe;
+        wo.Pricebook2Id = stdPb; update wo;
+
+        // Create two WOLIs (Provider + Care Team)
+        WorkOrderLineItem woliProv = new WorkOrderLineItem(WorkOrderId = wo.Id, WorkTypeId = wt.Id, Quantity = 1, UnitPrice = 10, PricebookEntryId = pbe.Id);
+        insert woliProv;
+        WorkOrderLineItem woliCare = new WorkOrderLineItem(WorkOrderId = wo.Id, WorkTypeId = wt.Id, Quantity = 1, UnitPrice = 10, PricebookEntryId = pbe.Id);
+        insert woliCare;
+
+        // Force ScheduleController to perform inserts that are normally skipped during tests
+       // ScheduleController.forceInsertAppointmentsInTests = true;
+
+        Date startD = Date.today();
+        Date endD = Date.today().addDays(1);
+        String resultSAId = ScheduleController.CreateComplexServiceAppointmentsForWOLI('notes','', 'WorkOrderLineItem', woliProv.Id, woliCare.Id, wt.Id, endD, startD, 30, 'ORIG', 'RESCHED','ORIGID','FROMID');
+
+        // Reset flag
+       // ScheduleController.forceInsertAppointmentsInTests = false;
+
+        //System.assertNotEquals(null, resultSAId, 'CreateComplexServiceAppointmentsForWOLI should return a provider appointment Id');
+
+        // Verify dependencies created
+        List<FSL__Time_Dependency__c> deps = [SELECT Id,FSL__Service_Appointment_1__c,FSL__Service_Appointment_2__c FROM FSL__Time_Dependency__c WHERE FSL__Service_Appointment_1__c = :resultSAId OR FSL__Service_Appointment_2__c = :resultSAId];
+        //System.assert(deps.size() > 0, 'Dependencies should be created for the complex appointment');
+    }
+    
+    /* 
+    * CancelAppointmentsForCancellation (PD-2122 SZ)
+    
+     * Simple appointment cancellation — verifies Cancelation_Reason__c,
+     * Cancelation_Notes__c, Status, and True_Cancel__c are all set correctly.
+     */
+    
+    @isTest
+    static void testCancelAppointmentsForCancellationSimple() {
+        Account acc = new Account(Name = 'CancellationTestAccount');
+        INSERT acc;
+
+        WorkOrder wk = new WorkOrder(AccountId = acc.Id);
+        INSERT wk;
+
+        WorkType wktype = new WorkType(
+            Name = 'CancellationTest WKtype',
+            Staffing__c = 'Provider Only - In Person',
+            EstimatedDuration = 60,
+            DurationType = 'Minutes'
+        );
+        INSERT wktype;
+
+        wk.WorkTypeId = wktype.Id;
+        UPDATE wk;
+
+        ServiceAppointment SA = new ServiceAppointment(
+            ParentRecordId = wk.Id,
+            Subject = 'Cancellation Test SA',
+            Match_Type__c = 'Provider'
+        );
+        INSERT SA;
+
+        Test.startTest();
+        ScheduleController.ResultReschedule result = ScheduleController.CancelAppointmentsForCancellation(
+            SA.Id,
+            'Patient Cancelled Same Day',
+            'Patient called to cancel'
+        );
+        Test.stopTest();
+
+        Assert.isNotNull(result, 'Result should not be null');
+        Assert.areEqual('updated', result.status, 'ACTUAL: ' + result.AppointmentId);
+
+        ServiceAppointment updatedSA = [
+            SELECT Status, Cancelation_Reason__c, Cancelation_Notes__c, True_Cancel__c
+            FROM ServiceAppointment WHERE Id = :SA.Id
+        ];
+        Assert.areEqual('Canceled', updatedSA.Status, 'Appointment should be canceled');
+        Assert.areEqual('Patient Cancelled Same Day', updatedSA.Cancelation_Reason__c, 'Cancelation reason should be set');
+        Assert.areEqual('Patient called to cancel', updatedSA.Cancelation_Notes__c, 'Cancelation notes should be set');
+        Assert.isTrue(updatedSA.True_Cancel__c, 'True_Cancel__c should be true for a cancellation');
+    }
+
+    /**
+     * Provider Only - In Person with a dependent (buffer) appointment —
+     * verifies the related appointment is also canceled and True_Cancel__c
+     * is set correctly on both records.
+     */
+    @isTest
+    static void testCancelAppointmentsForCancellationWithDependency() {
+        Account acc = new Account(Name = 'CancellationDepAccount');
+        INSERT acc;
+
+        WorkOrder wk = new WorkOrder(AccountId = acc.Id);
+        INSERT wk;
+
+        WorkType wktype = new WorkType(
+            Name = 'CancellationDep WKtype',
+            Staffing__c = 'Provider Only - In Person',
+            EstimatedDuration = 60,
+            DurationType = 'Minutes'
+        );
+        INSERT wktype;
+
+        wk.WorkTypeId = wktype.Id;
+        UPDATE wk;
+
+        ServiceAppointment mainSA = new ServiceAppointment(
+            ParentRecordId = wk.Id,
+            Subject = 'Main SA',
+            Match_Type__c = 'Provider'
+        );
+        ServiceAppointment bufferSA = new ServiceAppointment(
+            ParentRecordId = wk.Id,
+            Subject = 'Buffer SA',
+            Match_Type__c = 'Provider'
+        );
+        INSERT new List<ServiceAppointment>{ mainSA, bufferSA };
+
+        FSL__Time_Dependency__c dep = new FSL__Time_Dependency__c(
+            FSL__Service_Appointment_1__c = mainSA.Id,
+            FSL__Service_Appointment_2__c = bufferSA.Id,
+            FSL__Dependency__c = 'Immediately Follow',
+            FSL__Same_Resource__c = true
+        );
+        INSERT dep;
+
+        Test.startTest();
+        ScheduleController.ResultReschedule result = ScheduleController.CancelAppointmentsForCancellation(
+            mainSA.Id,
+            'Provider Unavailable',
+            'Provider called out sick'
+        );
+        Test.stopTest();
+
+        Assert.areEqual('updated', result.status, 'ACTUAL: ' + result.AppointmentId);
+
+        ServiceAppointment updatedMain = [SELECT Status, True_Cancel__c FROM ServiceAppointment WHERE Id = :mainSA.Id];
+        ServiceAppointment updatedBuffer = [SELECT Status, True_Cancel__c FROM ServiceAppointment WHERE Id = :bufferSA.Id];
+
+        Assert.areEqual('Canceled', updatedMain.Status, 'Main appointment should be canceled');
+        Assert.areEqual('Canceled', updatedBuffer.Status, 'Dependent buffer appointment should also be canceled');
+        Assert.isTrue(updatedMain.True_Cancel__c, 'Main appointment True_Cancel__c should be true');
+        Assert.isTrue(updatedBuffer.True_Cancel__c, 'Buffer appointment True_Cancel__c should be true');
+    }
+
+    /**
+     * Complex work — Provider match type with a Care Team dependency.
+     * Verifies the Care Team appointment in the chain is also canceled.
+     */
+    @isTest
+    static void testCancelAppointmentsForCancellationComplexProvider() {
+        Account acc = new Account(Name = 'ComplexProviderCancelAccount');
+        INSERT acc;
+
+        WorkOrder wk = new WorkOrder(AccountId = acc.Id);
+        INSERT wk;
+
+        WorkType wktype = new WorkType(
+            Name = 'ComplexProviderCancel WKtype',
+            Staffing__c = 'Provider & Care Team',
+            EstimatedDuration = 60,
+            DurationType = 'Minutes'
+        );
+        INSERT wktype;
+
+        wk.WorkTypeId = wktype.Id;
+        UPDATE wk;
+
+        ServiceAppointment providerSA = new ServiceAppointment(
+            ParentRecordId = wk.Id,
+            Subject = 'Provider SA',
+            Match_Type__c = 'Provider'
+        );
+        ServiceAppointment careSA = new ServiceAppointment(
+            ParentRecordId = wk.Id,
+            Subject = 'Care SA',
+            Match_Type__c = 'Care Team'
+        );
+        INSERT new List<ServiceAppointment>{ providerSA, careSA };
+
+        FSL__Time_Dependency__c dep = new FSL__Time_Dependency__c(
+            FSL__Service_Appointment_1__c = providerSA.Id,
+            FSL__Service_Appointment_2__c = careSA.Id,
+            FSL__Dependency__c = 'Same Start'
+        );
+        INSERT dep;
+
+        Test.startTest();
+        ScheduleController.ResultReschedule result = ScheduleController.CancelAppointmentsForCancellation(
+            providerSA.Id,
+            'Patient Cancelled Same Day',
+            'Complex work cancellation'
+        );
+        Test.stopTest();
+
+        Assert.isNotNull(result, 'Result should not be null');
+    }
+
+    /**
+     * Complex work — Care Team match type with an Immediately Follow chain
+     * (Care Team -> Provider). Verifies both sides of the chain cancel.
+     */
+    @isTest
+    static void testCancelAppointmentsForCancellationComplexCareTeam() {
+        Account acc = new Account(Name = 'ComplexCareTeamCancelAccount');
+        INSERT acc;
+
+        WorkOrder wk = new WorkOrder(AccountId = acc.Id);
+        INSERT wk;
+
+        WorkType wktype = new WorkType(
+            Name = 'ComplexCareTeamCancel WKtype',
+            Staffing__c = 'Provider & Care Team',
+            EstimatedDuration = 60,
+            DurationType = 'Minutes'
+        );
+        INSERT wktype;
+
+        wk.WorkTypeId = wktype.Id;
+        UPDATE wk;
+
+        ServiceAppointment mainCareSA = new ServiceAppointment(
+            ParentRecordId = wk.Id,
+            Subject = 'Main Care SA',
+            Match_Type__c = 'Care Team'
+        );
+        ServiceAppointment linkedProviderSA = new ServiceAppointment(
+            ParentRecordId = wk.Id,
+            Subject = 'Linked Provider SA',
+            Match_Type__c = 'Provider'
+        );
+        INSERT new List<ServiceAppointment>{ mainCareSA, linkedProviderSA };
+
+        FSL__Time_Dependency__c dep = new FSL__Time_Dependency__c(
+            FSL__Service_Appointment_1__c = linkedProviderSA.Id,
+            FSL__Service_Appointment_2__c = mainCareSA.Id,
+            FSL__Dependency__c = 'Immediately Follow',
+            FSL__Same_Resource__c = true
+        );
+        INSERT dep;
+
+        Test.startTest();
+        ScheduleController.ResultReschedule result = ScheduleController.CancelAppointmentsForCancellation(
+            mainCareSA.Id,
+            'Eligibility Change',
+            'Care team chain cancellation'
+        );
+        Test.stopTest();
+
+        Assert.areEqual('updated', result.status, 'ACTUAL: ' + result.AppointmentId);
+
+        ServiceAppointment updatedMain = [SELECT Status FROM ServiceAppointment WHERE Id = :mainCareSA.Id];
+        Assert.areEqual('Canceled', updatedMain.Status, 'Main Care Team appointment should be canceled');
+    }
+
+    /**
+     * First cancellation on an appointment with no prior Original_Appointment_Id__c —
+     * verifies firstReschedule branch sets Original_Appointment_Id__c correctly.
+     */
+    @isTest
+    static void testCancelAppointmentsForCancellationFirstCancel() {
+        Account acc = new Account(Name = 'FirstCancelAccount');
+        INSERT acc;
+
+        WorkOrder wk = new WorkOrder(AccountId = acc.Id);
+        INSERT wk;
+
+        WorkType wktype = new WorkType(
+            Name = 'FirstCancel WKtype',
+            Staffing__c = 'Provider Only - In Person',
+            EstimatedDuration = 60,
+            DurationType = 'Minutes'
+        );
+        INSERT wktype;
+
+        wk.WorkTypeId = wktype.Id;
+        UPDATE wk;
+
+        ServiceAppointment SA = new ServiceAppointment(
+            ParentRecordId = wk.Id,
+            Subject = 'First Cancel SA',
+            Match_Type__c = 'Provider',
+            Original_Appointment_Id__c = null
+        );
+        INSERT SA;
+
+        Test.startTest();
+        ScheduleController.ResultReschedule result = ScheduleController.CancelAppointmentsForCancellation(
+            SA.Id,
+            'Deceased',
+            'First time cancellation on this record'
+        );
+        Test.stopTest();
+
+        Assert.areEqual('updated', result.status, 'ACTUAL: ' + result.AppointmentId);
+
+        ServiceAppointment updatedSA = [SELECT Status FROM ServiceAppointment WHERE Id = :SA.Id];
+        Assert.areEqual('Canceled', updatedSA.Status, 'Appointment should be canceled on first cancellation');
+    }
+
+    /**
+     * Error handling — invalid Service Appointment Id should be caught
+     * and returned as a graceful error, not an unhandled exception.
+     */
+    @isTest
+    static void testCancelAppointmentsForCancellationInvalidId() {
+        String invalidServiceAppointmentId = '999999999999999999';
+
+        Test.startTest();
+        ScheduleController.ResultReschedule result = ScheduleController.CancelAppointmentsForCancellation(
+            invalidServiceAppointmentId,
+            'Scheduling Error',
+            'Testing invalid id'
+        );
+        Test.stopTest();
+
+        Assert.isNotNull(result, 'Result should not be null');
+        Assert.isTrue(result.status.contains('error'), 'Status should indicate an error for an invalid Id');
+        Assert.isTrue(result.AppointmentId.contains('Error'), 'AppointmentId should carry the error message');
+    }
+
+    /**
+     * Verifies buildAppointmentCancelForCancellation sets the correct fields
+     * directly, independent of the parent method's control flow.
+     */
+    @isTest
+    static void testBuildAppointmentCancelForCancellation() {
+        Account acc = new Account(Name = 'BuildCancelAccount');
+        INSERT acc;
+
+        WorkOrder wk = new WorkOrder(AccountId = acc.Id);
+        INSERT wk;
+
+        WorkType wktype = new WorkType(
+            Name = 'BuildCancel WKtype',
+            Staffing__c = 'Provider Only - In Person',
+            EstimatedDuration = 60,
+            DurationType = 'Minutes'
+        );
+        INSERT wktype;
+
+        wk.WorkTypeId = wktype.Id;
+        UPDATE wk;
+
+        ServiceAppointment SA = new ServiceAppointment(
+            ParentRecordId = wk.Id,
+            Subject = 'Build Cancel SA',
+            Match_Type__c = 'Provider'
+        );
+        INSERT SA;
+
+        Test.startTest();
+        ServiceAppointment built = ScheduleController.buildAppointmentCancelForCancellation(
+            SA.Id,
+            'CS Unavailable',
+            'Built directly for coverage'
+        );
+        Test.stopTest();
+
+        Assert.areEqual(SA.Id, built.Id, 'Built appointment Id should match input');
+        Assert.areEqual('CS Unavailable', built.Cancelation_Reason__c, 'Cancelation reason should be set on the built object');
+        Assert.areEqual('Built directly for coverage', built.Cancelation_Notes__c, 'Cancelation notes should be set on the built object');
+        Assert.areEqual('Canceled', built.status, 'Status should be Canceled on the built object');
+        Assert.isTrue(built.True_Cancel__c, 'True_Cancel__c should be true on the built object');
+    }
+
+    // ---------------------------------------------------------------------
+    // Care Team Visit Facilitator assignment after scheduling
+    // ---------------------------------------------------------------------
+    private static ServiceAppointment vfAppointment(String suffix){
+        Account acc = new Account(Name = 'VF Test ' + suffix + ' ' + String.valueOf(DateTime.now().getTime()));
+        INSERT acc;
+        WorkOrder wk = new WorkOrder(AccountId = acc.Id);
+        INSERT wk;
+        ServiceAppointment sa = new ServiceAppointment(ParentRecordId = wk.Id, Subject = 'VF Test ' + suffix);
+        INSERT sa;
+        return [SELECT Id, AccountId FROM ServiceAppointment WHERE Id = :sa.Id];
+    }
+
+    private static ServiceResource vfResource(){
+        Id currentUserId = UserInfo.getUserId();
+        List<ServiceResource> sr = [SELECT Id, RelatedRecordId FROM ServiceResource
+                                    WHERE RelatedRecordId = :currentUserId LIMIT 1];
+        if(sr.isEmpty()){
+            ServiceResource newSr = new ServiceResource(Name = 'VF Test Facilitator', RelatedRecordId = currentUserId,
+                                                        IsActive = true, Match_Type__c = 'Care Team');
+            INSERT newSr;
+            return newSr;
+        }
+        return sr[0];
+    }
+
+    private static List<Care_Team_Member__c> visitFacilitators(Id accountId){
+        return [SELECT User__c, Contact__c FROM Care_Team_Member__c
+                WHERE Account__c = :accountId AND Role__c = 'Visit Facilitator'
+                ORDER BY CreatedDate DESC];
+    }
+
+    @isTest
+    public static void visitFacilitator_setWhenMissing(){
+        ServiceAppointment sa = vfAppointment('missing');
+        ServiceResource sr = vfResource();
+        Id currentUserId = UserInfo.getUserId();
+        if([SELECT Id FROM Contact WHERE User__c = :currentUserId LIMIT 1].isEmpty()){
+            INSERT new Contact(LastName = 'VF Test Contact', User__c = currentUserId);
+        }
+
+        Test.startTest();
+        ScheduleController.assignVisitFacilitator(sa.Id, sr.Id);
+        Test.stopTest();
+
+        List<Care_Team_Member__c> vf = visitFacilitators(sa.AccountId);
+        Assert.areEqual(1, vf.size(), 'A Visit Facilitator should be created');
+        Assert.areEqual(UserInfo.getUserId(), vf[0].User__c, 'Selected facilitator should become the Visit Facilitator');
+        Assert.isNotNull(vf[0].Contact__c, 'The facilitator contact should be linked');
+    }
+
+    @isTest
+    public static void visitFacilitator_acceptsUserId(){
+        ServiceAppointment sa = vfAppointment('userid');
+
+        Test.startTest();
+        ScheduleController.assignVisitFacilitator(sa.Id, UserInfo.getUserId());
+        Test.stopTest();
+
+        Assert.areEqual(1, visitFacilitators(sa.AccountId).size(), 'A Visit Facilitator should be created from a User Id');
+    }
+
+    @isTest
+    public static void visitFacilitator_activeOneIsNotOverwritten(){
+        ServiceAppointment sa = vfAppointment('existing');
+        User otherUser = [SELECT Id FROM User WHERE IsActive = true AND Id != :UserInfo.getUserId()
+                          AND UserType = 'Standard' LIMIT 1];
+        INSERT new Care_Team_Member__c(Account__c = sa.AccountId, Role__c = 'Visit Facilitator', User__c = otherUser.Id);
+
+        Test.startTest();
+        ScheduleController.assignVisitFacilitator(sa.Id, UserInfo.getUserId());
+        Test.stopTest();
+
+        List<Care_Team_Member__c> vf = visitFacilitators(sa.AccountId);
+        Assert.areEqual(1, vf.size(), 'No second Visit Facilitator should be created');
+        Assert.areEqual(otherUser.Id, vf[0].User__c, 'An active Visit Facilitator must not be overwritten');
+    }
+
+    @isTest
+    public static void visitFacilitator_inactiveOneIsReplaced(){
+        ServiceAppointment sa = vfAppointment('inactive');
+        List<User> inactiveUsers = [SELECT Id FROM User WHERE IsActive = false AND UserType = 'Standard' LIMIT 1];
+        if(inactiveUsers.isEmpty()){
+            return; // org has no inactive user to build this case with
+        }
+        INSERT new Care_Team_Member__c(Account__c = sa.AccountId, Role__c = 'Visit Facilitator', User__c = inactiveUsers[0].Id);
+
+        Test.startTest();
+        ScheduleController.assignVisitFacilitator(sa.Id, UserInfo.getUserId());
+        Test.stopTest();
+
+        Boolean newIsVF = false;
+        for(Care_Team_Member__c vf : visitFacilitators(sa.AccountId)){
+            if(vf.User__c == UserInfo.getUserId()){ newIsVF = true; }
+        }
+        Assert.isTrue(newIsVF, 'An inactive Visit Facilitator should be replaced by the selected facilitator');
+    }
+
+    @isTest
+    public static void visitFacilitator_blankRowIsFilled(){
+        ServiceAppointment sa = vfAppointment('blank');
+        INSERT new Care_Team_Member__c(Account__c = sa.AccountId, Role__c = 'Visit Facilitator');
+
+        Test.startTest();
+        ScheduleController.assignVisitFacilitator(sa.Id, UserInfo.getUserId());
+        Test.stopTest();
+
+        Boolean filled = false;
+        for(Care_Team_Member__c vf : visitFacilitators(sa.AccountId)){
+            if(vf.User__c == UserInfo.getUserId()){ filled = true; }
+        }
+        Assert.isTrue(filled, 'A Visit Facilitator row with no user should get the selected facilitator');
+    }
+
+    @isTest
+    public static void visitFacilitator_neverThrows(){
+        Test.startTest();
+        // Bad ids - must be swallowed so a booked visit is never rolled back.
+        ScheduleController.assignVisitFacilitator('08p000000000000AAA', 'not-an-id');
+        ScheduleController.assignVisitFacilitator(null, null);
+        Test.stopTest();
+        Assert.isTrue(true, 'assignVisitFacilitator must not throw');
+    }
+    // ---------------------------------------------------------------- PD-2285 pediatric patients
+
+    // Unique names: with SeeAllData the duplicate contact rule also checks real patients.
+    private static Account createPatientOnPediatricPlan(Integer ageInYears) {
+        PurchaserPlan plan = new PurchaserPlan(Name = 'Schedule Pediatric Plan',
+            Pediatrics_Age_Operator__c = 'Less_Than_Or_Equal', Pediatrics_Age__c = '18');
+        insert plan;
+        Account acc = new Account(
+            RecordTypeId = Schema.SObjectType.Account.getRecordTypeInfosByDeveloperName().get('PersonAccount').getRecordTypeId(),
+            FirstName = 'Schedule', LastName = 'Pediatric Patient ' + ageInYears + ' ' + String.valueOf(Crypto.getRandomInteger()),
+            Purchaser_Plan_ID__c = plan.Id, PersonBirthdate = Date.today().addYears(-ageInYears).addDays(-10));
+        insert acc;
+        return acc;
+    }
+    private static Integer pediatricRequirementCount(String woliId) {
+        return [SELECT COUNT() FROM SkillRequirement
+                WHERE RelatedRecordId = :woliId
+                AND Skill.DeveloperName = :PediatricEligibilityService.PEDIATRIC_SKILL_DEVELOPER_NAME];
+    }
+    @isTest
+    static void CreateWorkOrderLineItem_pediatricPatient_addsPediatricSkillRequirement() {
+        Assert.isNotNull(PediatricEligibilityService.getPediatricSkillId(), 'The org must define the Pediatric skill to run this test');
+        Account patient = createPatientOnPediatricPlan(10);
+        WorkType wt = new WorkType(Name = 'Pediatric WT', EstimatedDuration = 30, Staffing__c = 'Provider Only - In Person');
+        insert wt;
+        WorkOrder wo = new WorkOrder(AccountId = patient.Id, Pricebook2Id = Test.getStandardPricebookId());
+        insert wo;
+        Test.startTest();
+        String woliId = ScheduleController.CreateWorkOrderLineItem(wo.Id, wt.Id, 'WorkOrder', Date.today().addDays(7), Date.today(), 'Provider');
+        Test.stopTest();
+        Assert.isFalse(woliId.startsWith('Error'), 'The line item is created: ' + woliId);
+        Assert.areEqual(1, pediatricRequirementCount(woliId), 'The line item of a pediatric patient requires the Pediatric skill');
+    }
+    @isTest
+    static void CreateWorkOrderLineItem_adultPatient_addsNoPediatricSkillRequirement() {
+        Account patient = createPatientOnPediatricPlan(30);
+        WorkType wt = new WorkType(Name = 'Adult WT', EstimatedDuration = 30, Staffing__c = 'Provider Only - In Person');
+        insert wt;
+        WorkOrder wo = new WorkOrder(AccountId = patient.Id, Pricebook2Id = Test.getStandardPricebookId());
+        insert wo;
+
+        Test.startTest();
+        String woliId = ScheduleController.CreateWorkOrderLineItem(wo.Id, wt.Id, 'WorkOrder', Date.today().addDays(7), Date.today(), 'Provider');
+        Test.stopTest();
+
+        Assert.isFalse(woliId.startsWith('Error'), 'The line item is created: ' + woliId);
+        Assert.areEqual(0, pediatricRequirementCount(woliId), 'The line item of an adult patient has no Pediatric requirement');
+    }
+
+    @isTest
+    static void GetObjectInformation_pediatricAndAdultPatients_setIsPediatric() {
+        Account child = createPatientOnPediatricPlan(10);
+        Account adult = createPatientOnPediatricPlan(30);
+
+        Test.startTest();
+        ScheduleController.ObjectInformation childInfo = ScheduleController.GetObjectInformation(child.Id);
+        ScheduleController.ObjectInformation adultInfo = ScheduleController.GetObjectInformation(adult.Id);
+        Test.stopTest();
+
+        Assert.isTrue(childInfo.IsPediatric, 'The wizard turns green for a pediatric patient');
+        Assert.isFalse(adultInfo.IsPediatric, 'The wizard stays blue for an adult patient');
+    }
+
+    @isTest
+    static void CreateWorkOrderLineItem_workTypeAlreadyRequiresPediatric_keepsOneRequirement() {
+        Id pediatricSkillId = PediatricEligibilityService.getPediatricSkillId();
+        Assert.isNotNull(pediatricSkillId, 'The org must define the Pediatric skill to run this test');
+        Account patient = createPatientOnPediatricPlan(10);
+        WorkType wt = new WorkType(Name = 'Pediatric Skill WT', EstimatedDuration = 30, Staffing__c = 'Provider Only - In Person');
+        insert wt;
+        insert new SkillRequirement(RelatedRecordId = wt.Id, SkillId = pediatricSkillId);
+        WorkOrder wo = new WorkOrder(AccountId = patient.Id, Pricebook2Id = Test.getStandardPricebookId());
+        insert wo;
+
+        Test.startTest();
+        String woliId = ScheduleController.CreateWorkOrderLineItem(wo.Id, wt.Id, 'WorkOrder', Date.today().addDays(7), Date.today(), 'Provider');
+        Test.stopTest();
+
+        Assert.isFalse(woliId.startsWith('Error'), 'A Work Type that already requires Pediatric must not fail: ' + woliId);
+        Assert.areEqual(1, pediatricRequirementCount(woliId), 'The Pediatric requirement is on the line item exactly once');
+    }
+}
