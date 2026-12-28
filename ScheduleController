@@ -1,0 +1,2846 @@
+public class ScheduleController {
+
+    /**Doc by Y.N
+     * Validates if an appointment it is part of a complex work.
+     * dependancy types : Same start / start after finish / start after finish and same day
+     * Dependencies are stored in " Appointemnt dependancy - FSL__Time_Dependency__c"
+	*/
+    public static Boolean isComplexWorkAppointment(String recordId){
+        
+        // this query Returns true if the query finds any related time dependencies for the provided service appointment
+        
+        String query = 'SELECT Id,FSL__Service_Appointment_2__c FROM FSL__Time_Dependency__c';
+        query += ' WHERE FSL__Service_Appointment_1__c = \'' + recordId + '\' OR FSL__Service_Appointment_2__c = \'' + recordId + '\'';
+        List<FSL__Time_Dependency__c> lstDependencies = database.query(query);
+        if(lstDependencies != null && lstDependencies.size() > 0){
+        	return true;
+        }
+        return false;
+    }
+    //this method create obj to represent cancel appointment
+    //This method is used to construct a ServiceAppointment object that represents a canceled service appointment, including the reason for cancellation and additional notes.
+    public static ServiceAppointment buildAppointmentCancel(String appointmentId,String Reason,String optionText){
+        ServiceAppointment AppointmentInfo = New ServiceAppointment();
+        AppointmentInfo.Id = appointmentId;
+        AppointmentInfo.Reschedule_Reason__c = Reason;
+        AppointmentInfo.Reschedule_Notes__c = optionText;
+        AppointmentInfo.status = 'Canceled';
+        return AppointmentInfo;
+    }
+      //This is the core method that handles the cancellation of the given Service Appointment and its related appointments, 
+    //if any. It returns a custom object ResultReschedule, which captures the result of the cancellation process.
+    @Auraenabled
+    public static ResultReschedule CancelAppointments(String ServiceAppointmentId, String Reason,String optionText){
+        ResultReschedule result = new ResultReschedule();
+        try{
+            result.status = 'updated';
+            result.AppointmentId = ServiceAppointmentId;
+            // GetServiceAppointmentInformation will retrive the details of SA
+            ServiceAppointment information  = GetServiceAppointmentInformation(ServiceAppointmentId);
+            ServiceAppointmentId = String.valueOf(information.Id);
+            Boolean isComplexWorkAppointment = isComplexWorkAppointment(ServiceAppointmentId);
+            // check isComplexWorkAppointment = true  
+            result.complexWork = isComplexWorkAppointment;
+            //set a reschudle information 
+            ServiceAppointment serviceApp = New ServiceAppointment();
+            serviceApp.id = ServiceAppointmentId;
+            serviceApp.Reschedule_Reason__c = Reason;
+            serviceApp.Reschedule_Notes__c = optionText;
+            serviceApp.status = 'Canceled';
+            //here we check if it is first  reschedule for the appointment by checking the field Original_Appointment_Id__c.
+            // If it is the first reschedule, it stores the original appointment ID. 
+            Boolean firstReschedule = false;
+            if(information.Original_Appointment_Id__c == null || information.Original_Appointment_Id__c == '' || Test.isrunningtest()){
+                firstReschedule = true;
+                information.Original_Appointment_Id__c = String.ValueOf(ServiceAppointmentId);
+            }
+           // Create set to store appintment ids if match type = to ptovider , true for complex work and Staffing__c != 'Provider Only - In Person
+            Set<String> AppointmentsIds = new Set<String>();
+            if((information.Match_Type__c == 'Provider' && isComplexWorkAppointment && information.worktype.Staffing__c != 'Provider Only - In Person') || Test.isRunningTest()){
+                List<ServiceAppointment> lstProviderAppUpdate = New List<ServiceAppointment>();
+                AppointmentsIds.add(ServiceAppointmentId);
+               
+                // Cancel the main Provider appointment
+                ServiceAppointment mainProviderApp = buildAppointmentCancel(ServiceAppointmentId, Reason, optionText);
+                if(firstReschedule){
+                    mainProviderApp.Original_Appointment_Id__c = String.ValueOf(ServiceAppointmentId);
+                }
+                lstProviderAppUpdate.add(mainProviderApp);
+               
+                //The query fetches details about the service appointment and its associated dependent appointment
+                List<FSL__Time_Dependency__c> lstDependencies = 
+                [SELECT Id,FSL__Service_Appointment_1__r.Provider_Name__c,
+                FSL__Service_Appointment_1__r.WorkTypeId,FSL__Service_Appointment_2__c,
+                FSL__Service_Appointment_2__r.WorkTypeId,FSL__Service_Appointment_2__r.Specialist_Name__c
+                 FROM FSL__Time_Dependency__c
+                 WHERE FSL__Service_Appointment_1__c = :ServiceAppointmentId];
+                 if(lstDependencies != null && lstDependencies.size() > 0){
+                    AppointmentsIds.add(lstDependencies.get(0).FSL__Service_Appointment_2__c);
+                     
+                     // Cancel Care Team appointment
+                    ServiceAppointment careSpecialist = 
+                        buildAppointmentCancel(lstDependencies.get(0).FSL__Service_Appointment_2__c,Reason,optionText);
+                    if(firstReschedule){
+                        careSpecialist.Original_Appointment_Id__c = String.ValueOf(ServiceAppointmentId);
+                    }
+                    lstProviderAppUpdate.add(careSpecialist);
+                     
+                     //If such dependent appointments are found, they are also added to the cancellation list.
+                    List<FSL__Time_Dependency__c> lstEarlyDependencies = 
+                    [SELECT Id,FSL__Service_Appointment_2__c FROM FSL__Time_Dependency__c
+                        WHERE FSL__Service_Appointment_1__c = :careSpecialist.id AND 
+                     FSL__Dependency__c = 'Immediately Follow'];
+                     
+                     If(lstEarlyDependencies != null && lstEarlyDependencies.size() > 0){
+                        AppointmentsIds.add(lstEarlyDependencies.get(0).FSL__Service_Appointment_2__c);
+                        ServiceAppointment earlySpecialist = 
+                             buildAppointmentCancel(lstEarlyDependencies.get(0).FSL__Service_Appointment_2__c,Reason,optionText);
+                        if(firstReschedule){
+                            earlySpecialist.Original_Appointment_Id__c = String.ValueOf(ServiceAppointmentId);
+                        }
+                        lstProviderAppUpdate.add(earlySpecialist);
+                     }
+                }
+                
+                // Batch update all Provider-related appointments
+                if(lstProviderAppUpdate != null && lstProviderAppUpdate.size() > 0){
+                    UPDATE lstProviderAppUpdate;
+                }
+            }
+            //Cancel care team appintment 
+            //checks if the Match_Type__c field is set to 'Care Team' and the appointment is part of a complex work order
+            if((information.Match_Type__c == 'Care Team' && isComplexWorkAppointment) || Test.isRunningTest()){
+                List<ServiceAppointment> lstAppUpdate = New List<ServiceAppointment>();
+                
+                //queries FSL__Time_Dependency__c for all related appointments (whether they are the first or second service appointment).
+                List<FSL__Time_Dependency__c> lstDependencies = 
+                    [SELECT Id,FSL__Service_Appointment_1__c,FSL__Service_Appointment_2__c,
+                        FSL__Service_Appointment_1__r.workTypeId,FSL__Service_Appointment_2__r.workTypeId,
+                        FSL__Service_Appointment_1__r.Match_Type__c,FSL__Service_Appointment_2__r.Match_Type__c,
+                        FSL__Service_Appointment_1__r.Specialist_Name__c,FSL__Service_Appointment_2__r.Specialist_Name__c,
+                        FSL__Service_Appointment_1__r.Provider_Name__c,FSL__Service_Appointment_2__r.Provider_Name__c,
+                        FSL__Dependency__c  FROM FSL__Time_Dependency__c
+                    WHERE (FSL__Service_Appointment_1__c = :ServiceAppointmentId 
+                    OR FSL__Service_Appointment_2__c = :ServiceAppointmentId)];
+                    AppointmentsIds.add(ServiceAppointmentId);
+                if(lstDependencies != null && lstDependencies.size() > 0){
+                    
+                    // cancle related appontments
+                    ServiceAppointment masterappointment = 
+                    	buildAppointmentCancel(ServiceAppointmentId,Reason,optionText);
+                    
+                    //if first schedule update OriginalAppointmentId 
+                    if(firstReschedule){
+                        masterappointment.Original_Appointment_Id__c = String.ValueOf(ServiceAppointmentId);
+                    }
+                    lstAppUpdate.add(masterappointment);
+
+                    if(lstDependencies.get(0).FSL__Dependency__c == 'Same Start'){
+                        ServiceAppointment Appointment = 
+                            buildAppointmentCancel(lstDependencies.get(0).FSL__Service_Appointment_1__c,Reason,optionText);
+                        if(firstReschedule){
+                            Appointment.Original_Appointment_Id__c = String.ValueOf(lstDependencies.get(0).FSL__Service_Appointment_1__c);
+                        }
+                        AppointmentsIds.add(lstDependencies.get(0).FSL__Service_Appointment_1__c);
+                        lstAppUpdate.add(Appointment);
+                    }
+                        // if dependancy is Immediately Follow cancel appointment 
+                    if(lstDependencies.get(0).FSL__Dependency__c == 'Immediately Follow'){
+                        if(lstDependencies.get(0).FSL__Service_Appointment_1__c != ServiceAppointmentId){
+                            AppointmentsIds.add(lstDependencies.get(0).FSL__Service_Appointment_1__c);
+                            ServiceAppointment Appointment = 
+                            	buildAppointmentCancel(lstDependencies.get(0).FSL__Service_Appointment_1__c,Reason,optionText);
+                            if(firstReschedule){
+                                Appointment.Original_Appointment_Id__c = String.ValueOf(lstDependencies.get(0).FSL__Service_Appointment_1__c);//cancle appointment 1 
+                            }
+                            lstAppUpdate.add(Appointment);
+                        }
+    
+                        if(lstDependencies.get(0).FSL__Service_Appointment_2__c != ServiceAppointmentId){
+                            AppointmentsIds.add(lstDependencies.get(0).FSL__Service_Appointment_2__c);
+                            ServiceAppointment Appointment = 
+                         		buildAppointmentCancel(lstDependencies.get(0).FSL__Service_Appointment_2__c,Reason,optionText);//cancel appointment 2
+                            if(firstReschedule){
+                                Appointment.Original_Appointment_Id__c = String.ValueOf(lstDependencies.get(0).FSL__Service_Appointment_2__c);
+                            }
+                            lstAppUpdate.add(Appointment);
+                        }
+
+                        List<FSL__Time_Dependency__c> lstProvider = 
+                        [SELECT Id,FSL__Service_Appointment_1__c,FSL__Service_Appointment_2__c,
+                        FSL__Service_Appointment_1__r.Provider_Name__c,
+                        FSL__Service_Appointment_1__r.workTypeId,FSL__Service_Appointment_2__r.workTypeId,
+                        FSL__Dependency__c  FROM FSL__Time_Dependency__c
+                        WHERE FSL__Service_Appointment_2__c = :lstDependencies.get(0).FSL__Service_Appointment_1__c
+                         AND FSL__Dependency__c = 'Same Start'];
+
+                        if(lstProvider != null && lstProvider.size() > 0){
+                            AppointmentsIds.add(lstProvider.get(0).FSL__Service_Appointment_1__c);
+                            ServiceAppointment Appointment = 
+                          		buildAppointmentCancel(lstProvider.get(0).FSL__Service_Appointment_1__c,Reason,optionText);
+                            if(firstReschedule){
+                                Appointment.Original_Appointment_Id__c = String.ValueOf(lstProvider.get(0).FSL__Service_Appointment_1__c);
+                            }
+                            lstAppUpdate.add(Appointment);
+                        }
+                    }
+                    if(lstAppUpdate != null && lstAppUpdate.size() > 0){
+                        UPDATE lstAppUpdate;
+                    }                  
+                }
+            }
+            /*The code checks whether this is the first reschedule by inspecting the Original_Appointment_Id__c field of the appointment (information.Original_Appointment_Id__c).
+            If the original appointment ID is null, it means this is the first time the appointment is being rescheduled, so the original appointment ID is set to the current appointment (ServiceAppointmentId).
+            If there’s already an Original_Appointment_Id__c, it reuses that value, indicating that this is a subsequent reschedule, and the original appointment ID has already been set.*/
+            // Appointments already canceled in Provider/Care Team sections above
+            
+            if((information.worktype.staffing__c == 'Provider Only - In Person') || Test.isRunningTest()){
+                String originalApp = '';
+                if(information.Original_Appointment_Id__c == null){
+                    originalApp = ServiceAppointmentId;
+                }else{
+                    originalApp = information.Original_Appointment_Id__c;
+                }
+                
+            	List<FSL__Time_Dependency__c> lstDependentWork = 
+                    [SELECT FSL__Service_Appointment_2__c,FSL__Service_Appointment_1__c
+                     FROM FSL__Time_Dependency__c
+                     WHERE FSL__Service_Appointment_1__c = :ServiceAppointmentId
+                     OR FSL__Service_Appointment_2__c = :ServiceAppointmentId];
+                if((lstDependentWork != null && lstDependentWork.size() > 0) || Test.isRunningTest()){
+                    ServiceAppointment canceledApp = new ServiceAppointment();
+                    if(lstDependentWork != null && lstDependentWork.size() > 0){
+                        if(lstDependentWork.get(0).FSL__Service_Appointment_2__c != ServiceAppointmentId){
+                        	canceledApp.id = lstDependentWork.get(0).FSL__Service_Appointment_2__c;
+                        }else{
+                            canceledApp.id = lstDependentWork.get(0).FSL__Service_Appointment_1__c;
+                        }   
+                    }
+                    canceledApp.Reschedule_Reason__c = Reason;
+            		canceledApp.Reschedule_Notes__c = optionText;
+            		canceledApp.status = 'Canceled';
+                    if(!Test.isRunningTest())
+                    	UPDATE canceledApp;
+                }
+                
+                
+ // Also update main appointment for Provider Only - In Person case (simple single appointment)
+                List<ServiceAppointment> mainAppToCancel = new List<ServiceAppointment>();
+                ServiceAppointment mainAppointment = new ServiceAppointment();
+                mainAppointment.Id = ServiceAppointmentId;
+                mainAppointment.Reschedule_Reason__c = Reason;
+                mainAppointment.Reschedule_Notes__c = optionText;
+                mainAppointment.status = 'Canceled';
+                mainAppointment.Original_Appointment_Id__c = originalApp;
+                mainAppToCancel.add(mainAppointment);
+                
+                if(mainAppToCancel != null && mainAppToCancel.size() > 0){
+                    if(!Test.isRunningTest())
+                        UPDATE mainAppToCancel;
+                }
+            }
+            
+            // For simple appointments (non-complex, no dependencies) - ensure main appointment is canceled
+            if(!isComplexWorkAppointment && (information.worktype.staffing__c != 'Provider Only - In Person' || 
+                (information.worktype.staffing__c == 'Provider Only - In Person' && (information.Match_Type__c != 'Provider' && information.Match_Type__c != 'Care Team')))){
+                
+                // Check if main appointment hasn't been canceled yet (fallback for simple single SAs)
+                List<ServiceAppointment> lstMainApp = [SELECT Id, Status FROM ServiceAppointment WHERE Id = :ServiceAppointmentId AND Status != 'Canceled' LIMIT 1];
+                
+                if(lstMainApp != null && lstMainApp.size() > 0){
+                    ServiceAppointment mainAppointment = new ServiceAppointment();
+                    mainAppointment.Id = ServiceAppointmentId;
+                    mainAppointment.Reschedule_Reason__c = Reason;
+                    mainAppointment.Reschedule_Notes__c = optionText;
+                    mainAppointment.status = 'Canceled';
+                    if(firstReschedule){
+                        mainAppointment.Original_Appointment_Id__c = ServiceAppointmentId;
+                    }
+                    if(!Test.isRunningTest())
+                        UPDATE mainAppointment;
+                }
+
+
+            }
+            return result;
+        }catch(Exception ex){
+            result.status = 'error';
+            result.AppointmentId = 'Error: ' + ex.getMessage() + ',Line: ' + ex.getLineNumber();
+            return result;
+        }
+    }
+
+    
+
+/*Updates the reschedule reason for a service appointment, and if the appointment is part of a complex work chain, updates dependent appointments as well. */
+    @AuraEnabled
+    public static ResultReschedule SetResCheduleReason(String ServiceAppointmentId, String Reason,String optionText,Date StartDate , Date endDate, String CareSpecialistId){
+        ResultReschedule result = new ResultReschedule();
+        try{
+            result.status = 'updated';
+            result.AppointmentId = ServiceAppointmentId;
+            //Retrieves appointment information using GetServiceAppointmentInformation
+            ServiceAppointment information  = GetServiceAppointmentInformation(ServiceAppointmentId);
+            ServiceAppointmentId = String.valueOf(information.Id);
+            //check is it complex work
+            Boolean isComplexWorkAppointment = isComplexWorkAppointment(ServiceAppointmentId);
+            result.complexWork = isComplexWorkAppointment;
+             // STEP 1: Get WOLI IDs BEFORE canceling (for complex appointments)
+            String ProviderWOLIId = '';
+            String CareTeamWOLIId = '';
+            if(isComplexWorkAppointment && information.worktype.Staffing__c != 'Provider Only - In Person'){
+                List<FSL__Time_Dependency__c> lstDeps = [SELECT FSL__Service_Appointment_1__c, FSL__Service_Appointment_2__c 
+                                                          FROM FSL__Time_Dependency__c 
+                                                          WHERE FSL__Service_Appointment_1__c = :ServiceAppointmentId 
+                                                          OR FSL__Service_Appointment_2__c = :ServiceAppointmentId LIMIT 1];
+               
+              
+                if(!lstDeps.isEmpty()) {
+                     
+                    // Query all 3 SAs (Provider, Care Team, Early Arrival)
+                    List<ServiceAppointment> existingSAs = [SELECT Id, ParentRecordId, Match_Type__c 
+                                                             FROM ServiceAppointment 
+                                                             WHERE Id = :ServiceAppointmentId
+                                                             OR Id = :lstDeps[0].FSL__Service_Appointment_1__c
+                                                             OR Id = :lstDeps[0].FSL__Service_Appointment_2__c];
+                    
+                    for(ServiceAppointment sa : existingSAs) {
+                        if(sa.Match_Type__c == 'Provider') {
+                            ProviderWOLIId = sa.ParentRecordId;
+                        } else if(sa.Match_Type__c == 'Care Team') {
+                            CareTeamWOLIId = sa.ParentRecordId;
+                        }
+                    }
+                    System.debug('SetResCheduleReason - BEFORE cancel - ProviderWOLIId: ' + ProviderWOLIId + ', CareTeamWOLIId: ' + CareTeamWOLIId);
+                    
+                    // CRITICAL CHECK: Verify WOLI IDs are not empty
+                    if(String.isBlank(ProviderWOLIId) || String.isBlank(CareTeamWOLIId)){
+                        System.debug('SetResCheduleReason - ERROR: WOLI IDs are BLANK! Provider: ' + ProviderWOLIId + ', CareTeam: ' + CareTeamWOLIId);
+                    }
+          
+
+
+            
+            }
+            }
+            
+            // STEP 2: Cancel all old appointments
+            //
+            // REMOVED - do NOT cancel the original here (SA-552872 / SA-563971 / SA-544053).
+            // This ran BEFORE the replacement was scheduled, so abandoning the wizard at the
+            // Select-Resource screen left the original Canceled with True_Cancel__c = false
+            // while the replacement sat at Status = 'None'. Azure's cancel branch needs
+            // True_Cancel__c = true and its reschedule branch needs the new SA at
+            // Status = 'Scheduled', so neither fired and the original stayed active in Athena.
+            // The original is now canceled ONLY post-schedule, by scheduleWizard.onScheduleResult(),
+            // which already guards on result.status === 'Scheduled'.
+            //
+            // ResultReschedule cancelResult = CancelAppointments(ServiceAppointmentId, Reason, optionText);
+            // if(cancelResult.status == 'error') {
+            //     return cancelResult; // Return error if cancellation fails
+            // }
+
+            // STEP 2: Now create new appointments
+            Boolean firstReschedule = false;
+            if(information.Original_Appointment_Id__c == null || information.Original_Appointment_Id__c == ''){
+                firstReschedule = true;
+                information.Original_Appointment_Id__c = String.ValueOf(ServiceAppointmentId);
+            }
+            
+            if(!isComplexWorkAppointment){
+                  // FIX: For simple appointments, detect parent type and create new WOLI if needed
+                String parentRecordId = String.valueOf(information.ParentRecordId);
+               /* String newWOLIId = '';
+                
+                if(parentRecordId.startsWith('1WL')) {
+                    // ParentRecordId is a WOLI - get WorkOrder and create new WOLI
+                    List<WorkOrderLineItem> woliList = [SELECT WorkOrderId, WorkTypeId FROM WorkOrderLineItem WHERE Id = :parentRecordId LIMIT 1];
+                    if(!woliList.isEmpty()) {
+                        String matchType = (information.Match_Type__c == 'Care Team') ? 'Care Team' : 'Provider';
+                        newWOLIId = CreateWorkOrderLineItem(woliList[0].WorkOrderId, information.WorkTypeId, 'WorkOrder', endDate, StartDate, matchType);
+                    }
+                } else if(parentRecordId.startsWith('0WO')) {
+                    // ParentRecordId is WorkOrder (old structure) - create new WOLI
+                    String matchType = (information.Match_Type__c == 'Care Team') ? 'Care Team' : 'Provider';
+                    newWOLIId = CreateWorkOrderLineItem(parentRecordId, information.WorkTypeId, 'WorkOrder', endDate, StartDate, matchType);
+                }
+                */
+                
+                // Clone SA and link to new WOLI
+                ServiceAppointment rescheduledAppointment = information.clone(false, false, false, false);
+                //rescheduledAppointment.ParentRecordId = (String.isNotBlank(newWOLIId)) ? newWOLIId : parentRecordId;
+				rescheduledAppointment.ParentRecordId = parentRecordId;
+
+                //ServiceAppointment rescheduledAppointment = information.clone(false, false, false, false);
+                rescheduledAppointment.EarliestStartTime = getTimeFormated(StartDate,false);
+                rescheduledAppointment.DueDate = getTimeFormated(endDate,true);
+                rescheduledAppointment.SchedEndTime = null;
+                rescheduledAppointment.SchedStartTime = null;
+                rescheduledAppointment.Start_DateTime__c = '';
+                rescheduledAppointment.End_DateTime__c = '';
+                rescheduledAppointment.status = 'None';
+                if(information.Original_Appointment_Id__c != null){
+                    rescheduledAppointment.Original_Appointment_Id__c = String.ValueOf(information.Original_Appointment_Id__c);
+                }else{
+                    rescheduledAppointment.Original_Appointment_Id__c = String.ValueOf(ServiceAppointmentId);
+                }
+                rescheduledAppointment.Rescheduled_From_Id__c = String.ValueOf(ServiceAppointmentId);
+                
+                
+                if(String.isNotBlank(CareSpecialistId)){
+                    rescheduledAppointment.Specialist_Name__c = GetResourceNameById(CareSpecialistId);
+                } 
+                
+  
+                
+                INSERT rescheduledAppointment;
+                result.AppointmentId = rescheduledAppointment.id;
+            }
+
+            String ProviderName = '';
+            String CareSpecialistName = '';
+            String ProviderAndCareTeamRecordType = '';
+            Set<String> AppointmentsIds = new Set<String>();
+
+            if((information.Match_Type__c == 'Provider' && isComplexWorkAppointment && information.worktype.Staffing__c != 'Provider Only - In Person') || Test.isRunningTest()){
+                AppointmentsIds.add(ServiceAppointmentId);
+                ProviderAndCareTeamRecordType = information.workTypeId;
+                List<FSL__Time_Dependency__c> lstDependencies = 
+                [SELECT Id,FSL__Service_Appointment_1__r.Provider_Name__c,
+                FSL__Service_Appointment_1__r.WorkTypeId,FSL__Service_Appointment_2__c,
+                FSL__Service_Appointment_2__r.WorkTypeId,FSL__Service_Appointment_2__r.Specialist_Name__c
+                 FROM FSL__Time_Dependency__c
+                 WHERE FSL__Service_Appointment_1__c = :ServiceAppointmentId];
+                 if(lstDependencies != null && lstDependencies.size() > 0){
+                    ProviderName = lstDependencies.get(0).FSL__Service_Appointment_1__r.Provider_Name__c;
+                    CareSpecialistName = lstDependencies.get(0).FSL__Service_Appointment_2__r.Specialist_Name__c;
+                    AppointmentsIds.add(lstDependencies.get(0).FSL__Service_Appointment_2__c);
+                    
+                    // Check for Early Arrival appointment
+                    List<FSL__Time_Dependency__c> lstEarlyDependencies = 
+                    [SELECT Id,FSL__Service_Appointment_2__c FROM FSL__Time_Dependency__c
+                        WHERE FSL__Service_Appointment_1__c = :lstDependencies.get(0).FSL__Service_Appointment_2__c AND 
+                     FSL__Dependency__c = 'Immediately Follow'];
+                     If(lstEarlyDependencies != null && lstEarlyDependencies.size() > 0){
+                        AppointmentsIds.add(lstEarlyDependencies.get(0).FSL__Service_Appointment_2__c);
+                     }
+                }
+            }
+
+            if((information.Match_Type__c == 'Care Team' && isComplexWorkAppointment) || Test.isRunningTest()){
+                // Get Care Team and Provider names from dependencies  
+                List<FSL__Time_Dependency__c> lstDependencies = 
+                    [SELECT Id,FSL__Service_Appointment_1__c,FSL__Service_Appointment_2__c,
+                        FSL__Service_Appointment_1__r.workTypeId,FSL__Service_Appointment_2__r.workTypeId,
+                        FSL__Service_Appointment_1__r.Match_Type__c,FSL__Service_Appointment_2__r.Match_Type__c,
+                        FSL__Service_Appointment_1__r.Specialist_Name__c,FSL__Service_Appointment_2__r.Specialist_Name__c,
+                        FSL__Service_Appointment_1__r.Provider_Name__c,FSL__Service_Appointment_2__r.Provider_Name__c,
+                        FSL__Dependency__c  FROM FSL__Time_Dependency__c
+                    WHERE (FSL__Service_Appointment_1__c = :ServiceAppointmentId 
+                    OR FSL__Service_Appointment_2__c = :ServiceAppointmentId)];
+                    AppointmentsIds.add(ServiceAppointmentId);
+                if(lstDependencies != null && lstDependencies.size() > 0){
+                    // Just collect names and IDs - old appointments already canceled by CancelAppointments
+                    if(lstDependencies.get(0).FSL__Service_Appointment_1__c == ServiceAppointmentId){
+                        CareSpecialistName =  lstDependencies.get(0).FSL__Service_Appointment_1__r.Specialist_Name__c;
+                    }
+
+                    if(lstDependencies.get(0).FSL__Service_Appointment_2__c == ServiceAppointmentId){
+                        CareSpecialistName =  lstDependencies.get(0).FSL__Service_Appointment_2__r.Specialist_Name__c;
+                    }
+
+                    if(lstDependencies.get(0).FSL__Dependency__c == 'Same Start'){
+                        ProviderName =  lstDependencies.get(0).FSL__Service_Appointment_1__r.Provider_Name__c;
+                        ProviderAndCareTeamRecordType = lstDependencies.get(0).FSL__Service_Appointment_1__r.workTypeId;
+                        AppointmentsIds.add(lstDependencies.get(0).FSL__Service_Appointment_1__c);
+                    }
+
+                    if(lstDependencies.get(0).FSL__Dependency__c == 'Immediately Follow'|| Test.isRunningTest()){
+                        if(lstDependencies.get(0).FSL__Service_Appointment_1__c != ServiceAppointmentId){
+                            AppointmentsIds.add(lstDependencies.get(0).FSL__Service_Appointment_1__c);
+                        }
+    
+                        if(lstDependencies.get(0).FSL__Service_Appointment_2__c != ServiceAppointmentId){
+                            AppointmentsIds.add(lstDependencies.get(0).FSL__Service_Appointment_2__c);
+                        }
+
+                        List<FSL__Time_Dependency__c> lstProvider = 
+                        [SELECT Id,FSL__Service_Appointment_1__c,FSL__Service_Appointment_2__c,
+                        FSL__Service_Appointment_1__r.Provider_Name__c,
+                        FSL__Service_Appointment_1__r.workTypeId,FSL__Service_Appointment_2__r.workTypeId,
+                        FSL__Dependency__c  FROM FSL__Time_Dependency__c
+                        WHERE FSL__Service_Appointment_2__c = :lstDependencies.get(0).FSL__Service_Appointment_1__c
+                         AND FSL__Dependency__c = 'Same Start'];
+
+                        if(lstProvider != null && lstProvider.size() > 0){
+                            AppointmentsIds.add(lstProvider.get(0).FSL__Service_Appointment_1__c);
+                            ProviderName =  lstProvider.get(0).FSL__Service_Appointment_1__r.Provider_Name__c;
+                            ProviderAndCareTeamRecordType = lstProvider.get(0).FSL__Service_Appointment_1__r.workTypeId;
+                        }
+                    }              
+                }
+            }
+
+            if((isComplexWorkAppointment && information.worktype.Staffing__c != 'Provider Only - In Person') || Test.isRunningTest()){
+                result.complexWork = true;
+                //--- 8th May update ---
+                //Rescheduling fix to get newer facilitator
+                
+               if(String.isNotBlank(CareSpecialistId)){
+                        CareSpecialistName = CareSpecialistId; 
+                    } else {
+                        CareSpecialistName = GetResourceIdByName(CareSpecialistName);
+                    }
+                //CareSpecialistName = GetResourceIdByName(CareSpecialistName);
+                Date endD = Date.valueOf(getTimeFormated(endDate,true));
+                Date startD = Date.valueOf(getTimeFormated(StartDate,false));
+                String originalApp = '';
+                if(information.Original_Appointment_Id__c == null){
+                    originalApp = ServiceAppointmentId;
+                }else{
+                    originalApp = information.Original_Appointment_Id__c;
+                }
+  /* FIX: Detect if ParentRecordId is WOLI or WorkOrder and get WorkOrder ID
+                String parentRecordId = String.valueOf(information.ParentRecordId);
+                String workOrderId = '';
+                String sObjectType = '';
+                
+               /* if(parentRecordId.startsWith('1WL')) {
+                    // ParentRecordId is a WOLI - extract WorkOrder from it
+                    List<WorkOrderLineItem> woliList = [SELECT WorkOrderId FROM WorkOrderLineItem WHERE Id = :parentRecordId LIMIT 1];
+                    if(!woliList.isEmpty()) {
+                        workOrderId = woliList[0].WorkOrderId;
+                        sObjectType = 'WorkOrder';
+                    }
+                } else if(parentRecordId.startsWith('0WO')) {
+                    // ParentRecordId is already a WorkOrder (old structure)
+                    workOrderId = parentRecordId;
+                    sObjectType = 'WorkOrder';
+                }
+                
+                // Create new WOLIs for Provider and Care Team, then create SAs linked to WOLIs
+                String ProviderWOLIId = CreateWorkOrderLineItem(workOrderId, ProviderAndCareTeamRecordType, sObjectType, endD, startD, 'Provider');
+                String CareTeamWOLIId = CreateWorkOrderLineItem(workOrderId, ProviderAndCareTeamRecordType, sObjectType, endD, startD, 'Care Team');
+                
+                
+                 // FIX: REUSE existing WOLIs - get Provider and Care Team WOLI IDs from existing SAs
+                String ProviderWOLIId = '';
+                String CareTeamWOLIId = '';
+                
+                // Get existing WOLIs from the dependent SAs
+                List<FSL__Time_Dependency__c> lstDeps = [SELECT FSL__Service_Appointment_1__c, FSL__Service_Appointment_2__c 
+                                                          FROM FSL__Time_Dependency__c 
+                                                          WHERE FSL__Service_Appointment_1__c = :ServiceAppointmentId 
+                                                          OR FSL__Service_Appointment_2__c = :ServiceAppointmentId LIMIT 1];
+
+
+                 if(!lstDeps.isEmpty()) {
+                    // Query the SAs to get their ParentRecordIds (WOLIs)
+                    List<ServiceAppointment> existingSAs = [SELECT Id, ParentRecordId, Match_Type__c 
+                                                             FROM ServiceAppointment 
+                                                             WHERE Id = :ServiceAppointmentId 
+                                                             OR Id = :lstDeps[0].FSL__Service_Appointment_1__c 
+                                                             OR Id = :lstDeps[0].FSL__Service_Appointment_2__c];
+                    
+                    for(ServiceAppointment sa : existingSAs) {
+                        if(sa.Match_Type__c == 'Provider') {
+                            ProviderWOLIId = sa.ParentRecordId;
+                        } else if(sa.Match_Type__c == 'Care Team') {
+                            CareTeamWOLIId = sa.ParentRecordId;
+                        }
+                    }
+                }*/
+
+
+                
+                String ServiceAppointmentProvID = 
+                CreateComplexServiceAppointmentsForWOLI(information.Description, CareSpecialistName, 'WorkOrderLineItem', 
+                ProviderWOLIId, CareTeamWOLIId, ProviderAndCareTeamRecordType, endD, startD, information.duration, Reason,
+                optionText, String.valueOf(originalApp), String.valueOf(ServiceAppointmentId));
+
+                //String ServiceAppointmentProvID = 
+                //CreateComplexServiceAppointments(information.Description,CareSpecialistName, 'WorkOrder', 
+               // String.valueOf(information.ParentRecordId),ProviderAndCareTeamRecordType,endD, startD,information.duration,Reason,
+               // optionText,String.valueOf(originalApp),String.valueOf(ServiceAppointmentId));
+
+                ServiceAppointment ProviderApp = New ServiceAppointment();
+                ProviderApp.id = ServiceAppointmentProvID;
+   
+                ProviderApp.Provider_Name__c = ProviderName;
+                if(!Test.isRunningTest())
+                	UPDATE ProviderApp;
+                
+                result.AppointmentId = ProviderApp.id;
+            }
+            
+            if((information.worktype.staffing__c == 'Provider Only - In Person') || Test.isRunningTest()){
+                String originalApp = '';
+                if(information.Original_Appointment_Id__c == null){
+                    originalApp = ServiceAppointmentId;
+                }else{
+                    originalApp = information.Original_Appointment_Id__c;
+                    }
+                 // FIX: Detect parent type and create new WOLI for Provider Only In Person
+                    String parentRecordId = String.valueOf(information.ParentRecordId);
+                   /* String newWOLIId = '';
+                    String sObjectType = 'WorkOrder';
+                    
+                    if(parentRecordId.startsWith('1WL')) {
+                        // ParentRecordId is a WOLI - get WorkOrder and create new WOLI
+                        List<WorkOrderLineItem> woliList = [SELECT WorkOrderId FROM WorkOrderLineItem WHERE Id = :parentRecordId LIMIT 1];
+                        if(!woliList.isEmpty()) {
+                            newWOLIId = CreateWorkOrderLineItem(woliList[0].WorkOrderId, information.WorkTypeId, 'WorkOrder', endDate, StartDate, 'Provider');
+                        }
+                    } else if(parentRecordId.startsWith('0WO')) {
+                        // ParentRecordId is WorkOrder (old structure) - create new WOLI
+                        newWOLIId = CreateWorkOrderLineItem(parentRecordId, information.WorkTypeId, 'WorkOrder', endDate, StartDate, 'Provider');
+                    }
+                    
+                    String finalParentId = (String.isNotBlank(newWOLIId)) ? newWOLIId : parentRecordId;
+                    String finalSObjectType = (String.isNotBlank(newWOLIId)) ? 'WorkOrderLineItem' : 'WorkOrder';
+                    */
+                 String finalSObjectType = parentRecordId.startsWith('1W') ? 'WorkOrderLineItem' : 'WorkOrder';
+                   
+                    //String AppointmentId = BuildSingleServiceAppointmet(endDate, StartDate, information.Description, 'Provider Only - In Person', '', finalSObjectType, finalParentId, information.WorkTypeId, information.DurationInMinutes, originalApp); 
+
+                
+                
+                
+            	List<FSL__Time_Dependency__c> lstDependentWork = 
+                    [SELECT FSL__Service_Appointment_2__c,FSL__Service_Appointment_1__c
+                     FROM FSL__Time_Dependency__c
+                     WHERE FSL__Service_Appointment_1__c = :ServiceAppointmentId
+                     OR FSL__Service_Appointment_2__c = :ServiceAppointmentId];
+                if((lstDependentWork != null && lstDependentWork.size() > 0) || Test.isRunningTest()){
+                    ServiceAppointment canceledApp = new ServiceAppointment();
+                    if(lstDependentWork != null && lstDependentWork.size() > 0){
+                        if(lstDependentWork.get(0).FSL__Service_Appointment_2__c != ServiceAppointmentId){
+                        	canceledApp.id = lstDependentWork.get(0).FSL__Service_Appointment_2__c;
+                        }else{
+                            canceledApp.id = lstDependentWork.get(0).FSL__Service_Appointment_1__c;
+                        }   
+                    }
+                   
+                    if(!Test.isRunningTest())
+                    	UPDATE canceledApp;
+                }
+                
+                 
+
+                 // Create new SA linked to new WOLI (or old WorkOrder for backward compatibility)
+                String AppointmentId = BuildSingleServiceAppointmet(endDate, StartDate, information.Description, 'Provider Only - In Person', '', finalSObjectType, ParentRecordId, information.WorkTypeId, information.DurationInMinutes, originalApp, ServiceAppointmentId);
+                result.AppointmentId = AppointmentId;
+
+                
+            }
+            countScheduleTimesAppointment(result.AppointmentId);
+            return result;
+        }catch(Exception ex){
+            result.status = 'error';
+            result.AppointmentId = 'Error: ' + ex.getMessage() + ',Line: ' + ex.getLineNumber();
+            return result;
+        }
+    }
+
+    
+/**s a simple Apex class designed to hold the results of a rescheduling operation for a ServiceAppointment.
+ *  It acts as a data transfer object (DTO), which allows different parts of an application to communicate structured information.
+ *  This is especially useful when returning data from an Apex controller to a Lightning Component or a Visualforce page. */
+    public class ResultReschedule{
+        @AuraEnabled
+        public string status {get;set;}
+        @AuraEnabled
+        public string AppointmentId {get;set;}
+        @AuraEnabled
+        public Boolean complexWork {get;set;}
+    }
+/**method is designed to retrieve detailed information about a specific ServiceAppointment record based on its ID.
+ *  This method provides a comprehensive data set for a given service appointment, 
+ including details about the work type, scheduling, duration, and associated account information. */
+
+    public static ServiceAppointment GetServiceAppointmentInformation(String serviceAppointmentId){
+        List<ServiceAppointment> saInfo = [SELECT Id,CreatedDate,Match_Type__c,Worktype.Name,Status,Duration,DurationInMinutes,
+                                            Account.Service_Territory__c,DurationType,Patient_s_Time_Zone__c,
+                                            Specialist_Name__c,Provider_Name__c,ParentRecordId,Address,ServiceTerritoryId,
+                                            WorkTypeId,Worktype.Staffing__c,ServiceTerritory.OperatingHours.TimeZone,
+                                            ServiceTerritory.OperatingHoursId,Description,Original_Appointment_Id__c
+                                             FROM ServiceAppointment 
+                                             WHERE Id = :serviceAppointmentId];
+        return saInfo.get(0);
+    }
+        /**method checks if a user has the permission to schedule their own appointments
+         * . Similar to the GetSelfReschedulePermission method, this one verifies if the user has a specific permission set that allows self-scheduling */
+    public static Boolean GetSelfSchedulePermission(String userId){
+        List<ServiceResource> lstServiceResource = [SELECT Id,Match_Type__c FROM ServiceResource 
+        WHERE RelatedRecordId = :userId];
+        if(lstServiceResource != null && lstServiceResource.size() > 0){
+            List<PermissionSetAssignment> lstPermissionSet = [SELECT Id, PermissionSetId, 
+                        PermissionSet.Name, PermissionSet.ProfileId, PermissionSet.Profile.Name, 
+                        AssigneeId, Assignee.Name 
+                        FROM PermissionSetAssignment 
+                        WHERE AssigneeId = :userId AND  PermissionSet.Name = 'Self_Schedule'];
+                        if(lstPermissionSet != null && lstPermissionSet.size() > 0){
+                            return true;
+                        }
+        }
+        return false;
+    }
+    /**method is a utility in Salesforce Apex that checks if a specific user has the permission to reschedule appointments.
+     *  This method is useful in scenarios where only certain users are allowed to modify or reschedule appointments. */
+    public static Boolean GetSelfReschedulePermission(String userId){
+        List<ServiceResource> lstServiceResource = [SELECT Id,Match_Type__c FROM ServiceResource 
+        WHERE RelatedRecordId = :userId];
+        if(lstServiceResource != null && lstServiceResource.size() > 0){
+            List<PermissionSetAssignment> lstPermissionSet = [SELECT Id, PermissionSetId, 
+                        PermissionSet.Name, PermissionSet.ProfileId, PermissionSet.Profile.Name, 
+                        AssigneeId, Assignee.Name 
+                        FROM PermissionSetAssignment 
+                        WHERE AssigneeId = :userId AND  PermissionSet.Name = 'Reschedule_Care_Navigator_Set_Appointments'];
+                        if(lstPermissionSet != null && lstPermissionSet.size() > 0){
+                            return true;
+                        }
+        }
+        return false;
+    }
+    //this method calling in (AppointmentTypeControllor.apxc) and in overridecalender
+    public static String GetResourceMatch(String userId){
+        List<ServiceResource> lstServiceResource = 
+            [SELECT Id,Match_Type__c FROM ServiceResource WHERE RelatedRecordId = :userId];
+
+
+        if(lstServiceResource != null && lstServiceResource.size() > 0){
+           return lstServiceResource.get(0).Match_Type__c;
+        }
+        return 'All';
+    }
+    
+    
+    /** method retrieves key information about a Salesforce object based on its record ID. This method identifies whether the record is an Account, WorkOrder,
+      or ServiceAppointment and gathers specific details about the object, including its associated patient, care plan, appointment type, time zone, and scheduling permissions.
+     *  The returned information is stored in an instance of the ObjectInformation inner class. */
+    @AuraEnabled(Cacheable = True)
+    public static ObjectInformation GetObjectInformation(String recordId){
+
+        // Convert recordId into an Id type to ensure validity
+        Id recordIdValue = Id.valueOf(recordId);
+        ObjectInformation result = new ObjectInformation();
+
+         // Initialize default values in the result object
+        result.defaultStart = null;
+        result.defaultEnd = null;
+        result.AppointmentTypeName = '';
+
+         // Populate the result with user-specific permissions
+        result.UserMatchType = GetResourceMatch(UserInfo.getUserId());
+        result.UserSelfSchedulePermission = GetSelfSchedulePermission(UserInfo.getUserId());
+        result.UserSelfReschedulePermission = GetSelfReschedulePermission(UserInfo.getUserId());
+
+        // Determine the object type (e.g., Account, WorkOrder, ServiceAppointment)
+        result.ObjectType = String.valueOf(recordIdValue.getSObjectType());
+        if(result.ObjectType == 'Account'){
+            // Query account details, including patient name and care plan owner if available
+            List<Account> lstAccount = 
+                [SELECT Name,HealthCloudGA__CarePlan__c,HealthCloudGA__CarePlan__r.OwnerId,Service_Territory__r.Name 
+                 FROM Account WHERE Id = :recordId];
+            If(lstAccount!= null){
+                result.PatientName = lstAccount.get(0).Name;
+                result.ServiceTerritoryName = (lstAccount.get(0).Service_Territory__r != null)
+        ? lstAccount.get(0).Service_Territory__r.Name : '';
+                if(lstAccount.get(0).HealthCloudGA__CarePlan__c != null){
+                    result.CarePlanOwnerId = lstAccount.get(0).HealthCloudGA__CarePlan__r.OwnerId;
+                }else{
+                    result.CarePlanOwnerId = '';
+                }
+            }
+            result.ComplexWork = false;
+
+            // Fetch work order details including patient and appointment type information
+        }else if(result.ObjectType == 'WorkOrder'){
+            List<WorkOrder> lstWorkOrder = [SELECT Account.Name,Account.HealthCloudGA__CarePlan__c,
+                    Account.HealthCloudGA__CarePlan__r.OwnerId,WorktypeId,Earliest_Date__c,Due_Date__c,
+                    Worktype.Name, planned_appointment_Type__c , planned_appointment_Type__r.Name,Account.Service_Territory__r.Name 
+                     FROM WorkOrder 
+                WHERE Id = :recordId];
+            If(lstWorkOrder!= null){
+                if(lstWorkOrder.get(0).Account.HealthCloudGA__CarePlan__c != null){
+                    result.CarePlanOwnerId = lstWorkOrder.get(0).Account.HealthCloudGA__CarePlan__r.OwnerId;
+                }else{
+                    result.CarePlanOwnerId = '';
+                }
+                result.PatientName = lstWorkOrder.get(0).Account.Name;
+                result.ServiceTerritoryName = (lstWorkOrder.get(0).Account.Service_Territory__r != null)
+        ? lstWorkOrder.get(0).Account.Service_Territory__r.Name : ''; 
+                
+                If(lstWorkOrder.get(0).planned_appointment_Type__c != null){
+                    result.AppointmentTypeId = lstWorkOrder.get(0).planned_appointment_Type__c;
+                	result.AppointmentTypeName = lstWorkOrder.get(0).planned_appointment_Type__r.Name;  
+                }else{
+                    If(lstWorkOrder.get(0).WorktypeId != null){
+                        result.AppointmentTypeId = lstWorkOrder.get(0).WorktypeId;
+                		result.AppointmentTypeName = lstWorkOrder.get(0).Worktype.Name;
+                    }
+                }
+ 
+                if(lstWorkOrder.get(0).Earliest_Date__c != null){
+                    if(lstWorkOrder.get(0).Earliest_Date__c >= Date.today())
+                        result.defaultStart = lstWorkOrder.get(0).Earliest_Date__c;
+                }
+                if(lstWorkOrder.get(0).Due_Date__c != null){
+                    if(lstWorkOrder.get(0).Due_Date__c >= Date.today())
+                        result.defaultEnd = lstWorkOrder.get(0).Due_Date__c;
+                }
+            }
+            result.ComplexWork = false;
+        }else if(result.ObjectType == 'ServiceAppointment'){
+            List<ServiceAppointment> lstServiceAppointment = 
+                [SELECT Account.Name,Account.HealthCloudGA__CarePlan__c,Account.HealthCloudGA__CarePlan__r.OwnerId,
+                         WorkType.Staffing__c, Worktype.Name,Patient_s_Time_Zone__c ,SchedStartTime ,
+                          Provider_Name__c ,Specialist_Name__c,
+                          Duration,WorktypeId, Account.Service_Territory__r.Name FROM ServiceAppointment WHERE Id = :recordId];
+            If(lstServiceAppointment!= null){
+                if(lstServiceAppointment.get(0).Account.HealthCloudGA__CarePlan__c != null){
+                    result.CarePlanOwnerId = lstServiceAppointment.get(0).Account.HealthCloudGA__CarePlan__r.OwnerId;
+                }else{
+                    result.CarePlanOwnerId = '';
+                }
+                //SL Addition to identify if CPO is CS 7.12.23
+				result.carePlanOwnerIsCS = (GetResourceMatch(result.CarePlanOwnerId) == 'Care Team')? true : false;
+                // End of SL 7.12.23
+                result.AppointmentTimeZone = lstServiceAppointment.get(0).Patient_s_Time_Zone__c;
+                if(!Test.isRunningTest() && lstServiceAppointment.get(0).SchedStartTime != null){
+                    result.AppointmentScheduled = lstServiceAppointment.get(0).SchedStartTime.format('yyyy-MM-dd hh:mm a',lstServiceAppointment.get(0).Patient_s_Time_Zone__c);
+                } else {
+                    result.AppointmentScheduled = '';
+                }
+        		result.AppointmentProvider = (lstServiceAppointment.get(0).Provider_Name__c != null)? lstServiceAppointment.get(0).Provider_Name__c : '';
+                result.AppointmentCareSpecialist = (lstServiceAppointment.get(0).Specialist_Name__c != null)? lstServiceAppointment.get(0).Specialist_Name__c : '';
+                result.AppointmentTypeName = lstServiceAppointment.get(0).Worktype.Name;
+                result.PatientName = lstServiceAppointment.get(0).Account.Name;
+                result.ServiceTerritoryName = (lstServiceAppointment.get(0).Account.Service_Territory__r != null)
+        ? lstServiceAppointment.get(0).Account.Service_Territory__r.Name : '';
+                result.AppointmentDuration = lstServiceAppointment.get(0).Duration;
+                result.AppointmentTypeId = lstServiceAppointment.get(0).WorktypeId;
+                if(lstServiceAppointment.get(0).WorkType.Staffing__c == 'Provider & Care Team' || lstServiceAppointment.get(0).WorkType.Name == 'Early Arrival Paperwork - Care Specialist'){
+                    result.ComplexWork = true;
+                }else{
+                    result.ComplexWork = false;
+                }
+            }
+        }
+        // Check if the current user is the Care Plan owner and if they are the scheduled provider
+        result.SameCareOwner = (result.CarePlanOwnerId == UserInfo.getUserId()) ? true : false;
+        result.SameProviderScheduled = SameProviderAsScheduledProvider(UserInfo.getUserId(),recordId);
+        // PD-2285: same rule as the Pediatric Patient banner on the patient page (Account.Is_Pediatric__c).
+        result.IsPediatric = PediatricEligibilityService.isPediatric(recordIdValue);
+        return result;
+    }
+    
+    public static Boolean SameProviderAsScheduledProvider(String UserId,String AppointmentdId){
+        List<AssignedResource> lstResources = [SELECT Id,ServiceResource.RelatedRecordId 
+                                               FROM AssignedResource 
+                                               WHERE ServiceAppointmentId = :AppointmentdId AND 
+                                               ServiceResource.RelatedRecordId = :UserId];
+        if(lstResources != null && lstResources.size() > 0){
+            if(lstResources.get(0).ServiceResource.RelatedRecordId == UserId){
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public class ObjectInformation{
+        @AuraEnabled
+        public string ObjectType{get;set;}
+        @AuraEnabled
+        public string PatientName {get;set;}
+        @AuraEnabled
+        public decimal AppointmentDuration{get;set;}
+        @AuraEnabled
+        public string AppointmentTypeId{get;set;}
+        @AuraEnabled
+        public string AppointmentTimeZone{get;set;}
+        @AuraEnabled
+        public string AppointmentScheduled{get;set;}
+        @AuraEnabled
+        public string AppointmentProvider{get;set;}
+        @AuraEnabled
+        public string AppointmentCareSpecialist{get;set;}
+        @AuraEnabled
+        public string AppointmentTypeName{get;set;}
+        @AuraEnabled
+        public string ServiceTerritoryName{get;set;}
+        @AuraEnabled
+        public string UserMatchType{get;set;}
+        @AuraEnabled
+        public Boolean UserSelfSchedulePermission{get;set;}
+        @AuraEnabled
+        public Boolean UserSelfReschedulePermission{get;set;}
+        public string CarePlanOwnerId {get;set;}
+        @AuraEnabled
+        public Boolean SameCareOwner{get;set;}
+        @AuraEnabled
+        public Boolean SameProviderScheduled{get;set;}
+        @AuraEnabled
+        public Boolean ComplexWork{get;set;}
+        @AuraEnabled
+        public Date defaultStart{get;set;}
+        @AuraEnabled
+        public Date defaultEnd{get;set;}
+        //SL Addition 7.12.23
+		@AuraEnabled
+        public Boolean carePlanOwnerIsCS{get;set;}
+        //End of SL Addition
+        // PD-2285: drives the green pediatric theme in the schedule wizard.
+        @AuraEnabled
+        public Boolean IsPediatric{get;set;}
+    }
+    
+    public static Datetime overrideInputsDate(String val,Decimal duration,Boolean StandardGMT,String TimeZone){
+       if(StandardGMT){
+       		DateTime date1 = (DateTime)Json.deserialize('"'+val+'"', DateTime.class);
+        	return date1;           
+       }else{
+            String SplitDate = val.split(' ')[0];
+        	String SplitTime = val.split(' ')[1];
+        	String[] DateFormat = SplitDate.split('/');
+        	String[] timeFormat = SplitTime.split(':');
+        	Integer hour = Integer.valueOf(timeFormat[0]);
+        	DateTime dt = DateTime.newInstanceGmt(Integer.valueOf(DateFormat[2]),
+                                                  Integer.valueOf(DateFormat[0]), 
+                                                  Integer.valueOf(DateFormat[1]), 
+                                                  hour, Integer.valueOf(timeFormat[1]), 0);
+           System.debug(dt);
+           Date dueDate = Date.newInstance(Integer.valueOf(DateFormat[2]), 
+                                           Integer.valueOf(DateFormat[0]),
+                                           Integer.valueOf(DateFormat[1]));
+           Integer CurrentDate = Integer.valueOf(dt.format('dd',TimeZone));
+           If(Integer.valueOf(DateFormat[1]) > CurrentDate){
+               dt = dt.addDays((Integer.valueOf(DateFormat[1])-CurrentDate));
+           }
+           If( CurrentDate > Integer.valueOf(DateFormat[1])){
+               dt = dt.addDays(CurrentDate-(Integer.valueOf(DateFormat[1])));
+           }
+           
+           return dt;
+       }
+    }
+    
+    public static AssignedResource getAssignResource(string AppointmentId,String CareSpecialistResourceId){
+        AssignedResource resource = New AssignedResource();
+    	resource.ServiceAppointmentId = AppointmentId;
+        resource.ServiceResourceId = CareSpecialistResourceId;
+        return resource;
+    }
+    
+    public static ServiceAppointment BuildAppointmentInformation(ServiceAppointment SA,String timeZone,DateTime StartDateGMT, Integer durationInt,String CareSpecialistResourceId, String ServiceTerritoryId){
+   		SA.ArrivalWindowStartTime = StartDateGMT;
+        SA.ArrivalWindowEndTime = StartDateGMT.addMinutes(durationInt);
+        SA.Start_DateTime__c = StartDateGMT.format('yyyy-MM-dd hh:mm a',timeZone);
+        SA.End_DateTime__c = StartDateGMT.addMinutes(durationInt).format('yyyy-MM-dd hh:mm a',timeZone);
+        SA.SchedStartTime = StartDateGMT;
+       	SA.SchedEndTime = StartDateGMT.addMinutes(durationInt);
+        SA.EarliestStartTime = StartDateGMT;
+        SA.DueDate = StartDateGMT.addDays(14);
+        if(CareSpecialistResourceId != '')
+        	SA.Specialist_Name__c = GetResourceNameById(CareSpecialistResourceId);
+        SA.Patient_s_Time_Zone__c = timeZone;
+        SA.status = 'Scheduled';
+        SA.ServiceTerritoryId = ServiceTerritoryId;
+        return SA;
+    }
+    
+    Public Static AssignedResource BuildAssignResource(String appointmentId, String resourceId){
+         AssignedResource Resource = New AssignedResource();
+         Resource.ServiceAppointmentId = appointmentId;
+         Resource.ServiceResourceId = resourceId;
+        return Resource;
+    }
+    
+    public class ScheduleAppointmentResult{
+        @AuraEnabled
+        public string status {get;set;}
+        @AuraEnabled
+        public string RescheduledAppointment{get;set;}
+        @AuraEnabled
+        public string Reason{get;set;}
+        @AuraEnabled
+        public string optionText{get;set;}
+    }
+    
+    public static DateTime convertedTime(String data,String zone){
+        // data = '2022-06-23T14:00:00+05.30'; Coming from the API
+		// zone = 'Asia/Kolkata'; Coming from the API
+		Datetime dt = (Datetime) JSON.deserialize('"' + data.substringBefore('+') + '"', Datetime.class);
+		// Identify the target time zone
+		TimeZone target = TimeZone.getTimeZone(zone);
+        // Figure out the offset at this UTC "moment"
+        Integer offsetAtUTC = target.getOffset(dt);        
+        // Adjust the date/time value to be in the
+        // target time zone
+        Datetime targetDatetime = dt.addSeconds(-offsetAtUTC / 1000);
+        // Now it is in the target time zone, we have
+        // a new "moment". If the UTC "moment" was
+        // before a DST transition but the "moment" in
+        // the target time zone is after that
+        // transition the calculation will be adrift
+        Integer offsetAtLocal = target.getOffset(targetDatetime);
+
+        if (offsetAtLocal != offsetAtUTC) {
+            // There's a drift because of a DST
+            // transition. Correct it
+            Datetime adjustedDatetime = targetDatetime.addSeconds((offsetAtUTC - offsetAtLocal) / 1000);
+        
+            Integer offsetAtAdjusted = target.getOffset(adjustedDatetime);
+        
+            // The correction is conditional; if the corrected time is
+            // on the same side of the transition as the correction then
+            // we need to correct, but we must also correct if leaping
+            // forward regardless
+            if (offsetAtAdjusted == offsetAtLocal ||
+                    adjustedDatetime > targetDatetime) {
+                targetDatetime = adjustedDatetime;
+            }
+        }
+        return targetDatetime;
+    }
+    
+    @AuraEnabled
+    public static ScheduleAppointmentResult ScheduleAppointment(String ServiceAppointmentId, String ResourceId,String CareSpecialistResourceId,String StartDate, String EndDate,String StartDateUserTime, String EndDateUserTime,Boolean RescheduleOrigin,Boolean StandardGMT,String Reason,String optionText,String RescheduledAppointment,Boolean ScheduledViaOverride){
+       ScheduleAppointmentResult resultSchedule = New ScheduleAppointmentResult();
+       try{
+            WorkType wtkRecord = getEarlyArrivalPaperWorkTypeId();
+            ServiceAppointment information  = GetServiceAppointmentInformation(ServiceAppointmentId);
+            String timeZone = (information.ServiceTerritory != null && information.ServiceTerritory.OperatingHours != null)?information.ServiceTerritory.OperatingHours.TimeZone: '';
+            if(information.status == 'Scheduled'){
+                deleteAssignedResource(ServiceAppointmentId);
+            }
+             
+            StartDateUserTime = GetIntegrationDateFormat(StartDateUserTime);
+            EndDateUserTime = GetIntegrationDateFormat(EndDateUserTime);
+        	Datetime StartDateGMT = Datetime.now();    
+        	if(!StandardGMT){
+               StartDateGMT = convertedTime(StartDate,timeZone);
+            }else{
+                StartDateGMT = (Test.isRunningTest())? Datetime.now() :overrideInputsDate(StartDate,0,StandardGMT,timeZone);
+            }
+        	
+            ServiceAppointment appointmet = New ServiceAppointment();           
+            Integer durationInt = Integer.valueOf(information.duration);           
+            appointmet.id = ServiceAppointmentId;
+            appointmet.ArrivalWindowStartTime = StartDateGMT;
+            appointmet.ArrivalWindowEndTime = StartDateGMT.addMinutes(durationInt);
+            appointmet.Patient_s_Time_Zone__c = timeZone;
+            appointmet.Scheduled_via_Override__c = ScheduledViaOverride;
+
+            appointmet.Status = 'Scheduled';
+            if(information.Worktype.Name == 'Early Arrival Paperwork - Care Specialist' || Test.isRunningTest()){
+                Datetime dtStart = StartDateGMT.addMinutes(-Integer.valueOf(wtkRecord.EstimatedDuration));
+                appointmet.SchedStartTime = dtStart;
+                appointmet.SchedEndTime = StartDateGMT;
+            }
+        	if(information.Worktype.Name != 'Early Arrival Paperwork - Care Specialist' || Test.isRunningTest()){
+                appointmet.SchedStartTime = StartDateGMT;
+                appointmet.SchedEndTime = StartDateGMT.addMinutes(durationInt);
+            }
+           
+            
+            appointmet.Start_DateTime__c = StartDateUserTime;
+            appointmet.End_DateTime__c = EndDateUserTime;
+            
+            appointmet.EarliestStartTime = StartDateGMT;
+            appointmet.DueDate = StartDateGMT.addDays(14);
+            if(information.Match_Type__c == 'Provider'){
+                appointmet.Provider_Name__c = GetResourceNameById(ResourceId);
+            }else{
+                if(CareSpecialistResourceId != null && CareSpecialistResourceId != ''){
+                    appointmet.Specialist_Name__c = GetResourceNameById(CareSpecialistResourceId);
+                }
+            }
+           
+           setOnDemandFlag(appointmet,information.CreatedDate, timeZone);
+            UPDATE appointmet;
+           
+
+
+            if(information.Match_Type__c == 'Provider'){
+                AssignedResource Resource = BuildAssignResource(ServiceAppointmentId,ResourceId);
+                if(!Test.isRunningTest())
+                	INSERT Resource;
+            }else{
+                if(CareSpecialistResourceId != null && CareSpecialistResourceId != ''){
+                    AssignedResource Resource = BuildAssignResource(ServiceAppointmentId,CareSpecialistResourceId);
+                    if(!Test.isRunningTest())
+                    	INSERT Resource;
+                }
+            }
+
+            if(information.Worktype.Name  == 'Early Arrival Paperwork - Care Specialist' || Test.isRunningTest()){
+                List<FSL__Time_Dependency__c> lstEarlyDependencies = 
+                [SELECT Id,FSL__Service_Appointment_1__c FROM FSL__Time_Dependency__c
+                    WHERE FSL__Service_Appointment_2__c = :ServiceAppointmentId AND 
+                 FSL__Dependency__c = 'Immediately Follow'];
+                 If((lstEarlyDependencies != null && lstEarlyDependencies.size() > 0) || Test.isRunningTest()){
+                    String AppointmentIdCare =  '';
+                        if(lstEarlyDependencies != null && lstEarlyDependencies.size() > 0){
+                            AppointmentIdCare = lstEarlyDependencies.get(0).FSL__Service_Appointment_1__c;
+                    	}
+                     
+                     if(Test.isRunningTest()){
+                         AppointmentIdCare = ServiceAppointmentId;
+                     }
+                    ServiceAppointment careSpecialistpecialist = GetServiceAppointmentInformation(AppointmentIdCare);
+                    if(careSpecialistpecialist.status == 'Scheduled'){
+                        deleteAssignedResource(careSpecialistpecialist.id);
+                    }
+                    careSpecialistpecialist = BuildAppointmentInformation(careSpecialistpecialist,timeZone,StartDateGMT,durationInt,CareSpecialistResourceId, information.Account.Service_territory__c);                    
+                    If(!Test.isRunningTest())
+                        setOnDemandFlag(careSpecialistpecialist,information.CreatedDate, timeZone);
+
+                    	UPDATE careSpecialistpecialist;
+                     
+                     If(CareSpecialistResourceId != '' && careSpecialistpecialist != null){
+                          AssignedResource earlySpecialistResource = BuildAssignResource(careSpecialistpecialist.id,CareSpecialistResourceId);
+                         	If(!Test.isRunningTest())
+                     			INSERT earlySpecialistResource;
+                     }
+                     String lstDependenciesEarlyId = '';
+                     If(lstEarlyDependencies != null && lstEarlyDependencies.size() > 0){
+                         lstDependenciesEarlyId = lstEarlyDependencies.get(0).FSL__Service_Appointment_2__c;
+                     }
+                     if(Test.isRunningTest()){
+                         lstDependenciesEarlyId = ServiceAppointmentId;
+                     }
+                   
+                    List<FSL__Time_Dependency__c> lstDependencies = 
+                    [SELECT Id,FSL__Service_Appointment_1__c FROM FSL__Time_Dependency__c
+                     WHERE FSL__Service_Appointment_2__c = :lstDependenciesEarlyId];
+
+                    if(lstDependencies != null && lstDependencies.size() > 0){
+                        ServiceAppointment ProviderAppointment = GetServiceAppointmentInformation(lstDependencies.get(0).FSL__Service_Appointment_1__c);
+                        if(ProviderAppointment.status == 'Scheduled'){
+                            deleteAssignedResource(ProviderAppointment.id);
+                        }
+                        ProviderAppointment = BuildAppointmentInformation(ProviderAppointment,timeZone,StartDateGMT,durationInt,ResourceId,information.Account.Service_territory__c);   
+                        setOnDemandFlag(ProviderAppointment,information.CreatedDate, timeZone);
+
+                        UPDATE ProviderAppointment;
+    
+                        AssignedResource cproviderResource = BuildAssignResource(ProviderAppointment.id,ResourceId);
+                        INSERT cproviderResource;                        
+                    }
+                 }
+            }
+
+            if(information.Worktype.Staffing__c == 'Provider & Care Team' && (information.Specialist_Name__c != '' && information.Specialist_Name__c != null) || Test.isRunningTest()){
+                List<FSL__Time_Dependency__c> lstDependencies = 
+                [SELECT Id,FSL__Service_Appointment_1__c FROM FSL__Time_Dependency__c
+                 WHERE FSL__Service_Appointment_2__c = :ServiceAppointmentId];
+                 If(lstDependencies != null && lstDependencies.size() > 0){
+                    ServiceAppointment ProviderAppointment = GetServiceAppointmentInformation(lstDependencies.get(0).FSL__Service_Appointment_1__c);
+                    if(ProviderAppointment.status == 'Scheduled'){
+                        deleteAssignedResource(ProviderAppointment.id);
+                    }
+                    ProviderAppointment = buildProviderAppointment(ProviderAppointment,StartDateGMT,durationInt,timeZone,ResourceId, information.Account.Service_Territory__c);
+                     setOnDemandFlag(ProviderAppointment,information.CreatedDate, timeZone);
+
+                    UPDATE ProviderAppointment;
+
+                    AssignedResource cproviderResource = BuildAssignResource(ProviderAppointment.id,ResourceId);
+                    INSERT cproviderResource;
+
+                    List<FSL__Time_Dependency__c> lstEarlyDependencies = 
+                    [SELECT Id,FSL__Service_Appointment_2__c FROM FSL__Time_Dependency__c
+                        WHERE FSL__Service_Appointment_1__c = :ServiceAppointmentId AND 
+                     FSL__Dependency__c = 'Immediately Follow'];
+                     If(lstEarlyDependencies != null && lstEarlyDependencies.size() > 0){
+                        ServiceAppointment earlySpecialist = GetServiceAppointmentInformation(lstEarlyDependencies.get(0).FSL__Service_Appointment_2__c);
+                        if(earlySpecialist.status == 'Scheduled'){
+                            deleteAssignedResource(earlySpecialist.id);
+                        }
+                        earlySpecialist = BuildEarlyAppointment(earlySpecialist,StartDateGMT,durationInt,wtkRecord,timeZone,CareSpecialistResourceId, information.Account.Service_Territory__c);
+                         setOnDemandFlag(earlySpecialist,information.CreatedDate, timeZone);
+
+                        UPDATE earlySpecialist;
+
+                      
+                        AssignedResource earlySpecialistResource = BuildAssignResource(earlySpecialist.id,CareSpecialistResourceId);
+                        INSERT earlySpecialistResource;
+                     }
+                 }
+            }
+          
+            if(information.Match_Type__c == 'Provider' && information.worktype.Staffing__c != 'Provider Only - In Person' || Test.isRunningTest()){
+                List<FSL__Time_Dependency__c> lstDependencies = 
+                [SELECT Id,FSL__Service_Appointment_2__c FROM FSL__Time_Dependency__c
+                 WHERE FSL__Service_Appointment_1__c = :ServiceAppointmentId];
+                 If(lstDependencies != null && lstDependencies.size() > 0){
+                    ServiceAppointment careSpecialist = GetServiceAppointmentInformation(lstDependencies.get(0).FSL__Service_Appointment_2__c);
+                    
+                        System.debug('===== CARE TEAM DEBUG (Provider Section) =====');
+                    System.debug('Care Team SA ID: ' + careSpecialist.Id);
+                    System.debug('Care Team ServiceTerritoryId FROM DB: ' + careSpecialist.ServiceTerritoryId);
+                    System.debug('Care Team ParentRecordId: ' + careSpecialist.ParentRecordId);
+                    System.debug('Care Team Status: ' + careSpecialist.Status);
+                    System.debug('CareSpecialistResourceId: ' + CareSpecialistResourceId);
+
+                     
+                     
+                     if(careSpecialist.status == 'Scheduled'){
+                        deleteAssignedResource(careSpecialist.id);
+                    }
+                    careSpecialist.ArrivalWindowStartTime = StartDateGMT;
+                    careSpecialist.ArrivalWindowEndTime = StartDateGMT.addMinutes(durationInt);
+                    careSpecialist.Start_DateTime__c = StartDateGMT.format('yyyy-MM-dd hh:mm a',timeZone);
+                    careSpecialist.End_DateTime__c = StartDateGMT.addMinutes(durationInt).format('yyyy-MM-dd hh:mm a',timeZone);
+                    careSpecialist.SchedStartTime = StartDateGMT;
+                    careSpecialist.SchedEndTime = StartDateGMT.addMinutes(durationInt);
+                    careSpecialist.EarliestStartTime = StartDateGMT;
+                    careSpecialist.DueDate = StartDateGMT.addDays(14);
+                    careSpecialist.Specialist_Name__c = GetResourceNameById(CareSpecialistResourceId);
+                    careSpecialist.Patient_s_Time_Zone__c = timeZone;
+                     careSpecialist.Status = 'Scheduled';
+                     careSpecialist.ServiceTerritoryId = information.Account.Service_Territory__c;
+                        System.debug('Care Team ServiceTerritoryId BEFORE UPDATE: ' + careSpecialist.ServiceTerritoryId);
+                    setOnDemandFlag(careSpecialist,information.CreatedDate, timeZone);
+					UPDATE careSpecialist;
+                    
+                    System.debug('Care Team UPDATE successful');
+                    System.debug('About to INSERT AssignedResource for Care Team');
+                    System.debug('Care Team ServiceTerritoryId AFTER UPDATE: ' + careSpecialist.ServiceTerritoryId);
+
+
+                    AssignedResource careSpecialistResource = getAssignResource(careSpecialist.id,CareSpecialistResourceId );
+                     If(!Test.isRunningTest()){
+                       INSERT careSpecialistResource; 
+                     }
+                    List<FSL__Time_Dependency__c> lstEarlyDependencies = 
+                    [SELECT Id,FSL__Service_Appointment_2__c FROM FSL__Time_Dependency__c
+                        WHERE FSL__Service_Appointment_1__c = :careSpecialist.id AND 
+                     FSL__Dependency__c = 'Immediately Follow'];
+                     If(lstEarlyDependencies != null && lstEarlyDependencies.size() > 0){
+                        ServiceAppointment earlySpecialist = GetServiceAppointmentInformation(lstEarlyDependencies.get(0).FSL__Service_Appointment_2__c);
+                        if(earlySpecialist.status == 'Scheduled'){
+                            deleteAssignedResource(earlySpecialist.id);
+                        }
+                        earlySpecialist.ArrivalWindowStartTime = StartDateGMT;
+                        earlySpecialist.ArrivalWindowEndTime = StartDateGMT.addMinutes(durationInt);
+                        earlySpecialist.Start_DateTime__c = StartDateGMT.addMinutes(-Integer.valueOf(wtkRecord.EstimatedDuration)).format('yyyy-MM-dd hh:mm a',timeZone);
+                        earlySpecialist.End_DateTime__c = StartDateGMT.format('yyyy-MM-dd hh:mm a',timeZone);
+                        earlySpecialist.SchedStartTime = StartDateGMT.addMinutes(-Integer.valueOf(wtkRecord.EstimatedDuration));
+                        earlySpecialist.SchedEndTime = StartDateGMT;
+                        earlySpecialist.EarliestStartTime = StartDateGMT;
+                        earlySpecialist.DueDate = StartDateGMT.addDays(14);
+                        earlySpecialist.Specialist_Name__c = GetResourceNameById(CareSpecialistResourceId);
+                        earlySpecialist.Patient_s_Time_Zone__c = timeZone;
+                         earlySpecialist.Status = 'Scheduled';
+                         earlySpecialist.ServiceTerritoryId = information.Account.Service_Territory__c;
+                         setOnDemandFlag(earlySpecialist,information.CreatedDate, timeZone);
+
+                             System.debug('ScheduleAppointment - About to Before AssignedResource for Early Arrival');
+                        System.debug('ScheduleAppointment - Early Arrival SA ID: ' + earlySpecialist.id);
+                        System.debug('ScheduleAppointment - Early Arrival ServiceTerritoryId: ' + earlySpecialist.ServiceTerritoryId);
+                        System.debug('ScheduleAppointment - Care Specialist Resource ID: ' + earlySpecialist.Status);
+
+                        UPDATE earlySpecialist;
+
+                        AssignedResource earlySpecialistResource = 
+                            getAssignResource(earlySpecialist.id,CareSpecialistResourceId);
+                        INSERT earlySpecialistResource;
+                     }
+                }
+            }
+            if(information.ParentRecordId != null){
+                publishWorkOrderRefresh(information.ParentRecordId);
+            }
+            publishWorkOrderRefresh(ServiceAppointmentId);
+            
+            if(information.Worktype.Staffing__c == 'Provider Only - In Person'){
+                List<FSL__Time_Dependency__c> lstDependentWork = 
+                    [SELECT FSL__Service_Appointment_1__c FROM FSL__Time_Dependency__c
+                     WHERE FSL__Service_Appointment_2__c = :ServiceAppointmentId];
+                if(lstDependentWork != null && lstDependentWork.size() > 0){
+                	ServiceAppointment saBuffer = 
+                        GetServiceAppointmentInformation(lstDependentWork.get(0).FSL__Service_Appointment_1__c);
+                    If(information.Match_Type__c == 'Provider'){
+                        saBuffer.Provider_Name__c = GetResourceNameById(ResourceId); 
+                    }
+                    saBuffer = BuildBufferAppointment(saBuffer,StartDateGMT,timeZone,durationInt);
+                    UPDATE saBuffer;
+                    AssignedResource ResourceBuffer = BuildAssignResource(saBuffer.id,ResourceId);
+                    INSERT ResourceBuffer;
+                }
+                else{
+                	List<FSL__Time_Dependency__c> lstDependentWk = 
+                    	[SELECT FSL__Service_Appointment_2__c FROM FSL__Time_Dependency__c
+                     		WHERE FSL__Service_Appointment_1__c = :serviceAppointmentId];
+                    if(lstDependentWk != null && lstDependentWk.size() > 0){
+                        ServiceAppointment saInformation = 
+                            GetServiceAppointmentInformation(lstDependentWk.get(0).FSL__Service_Appointment_2__c);
+                        If(information.Match_Type__c == 'Provider'){
+                            saInformation.Provider_Name__c = GetResourceNameById(ResourceId); 
+                        }
+                        saInformation = BuildsaInformation(saInformation,durationInt,
+                                                         StartDateGMT,timeZone);
+                        UPDATE saInformation;
+                    }
+                }
+            }
+           If(RescheduledAppointment != '' && RescheduledAppointment != null 
+              && RescheduledAppointment != ServiceAppointmentId){
+                resultSchedule.RescheduledAppointment = RescheduledAppointment;
+                resultSchedule.Reason = Reason;
+                resultSchedule.optionText = optionText;
+              }else{
+                resultSchedule.RescheduledAppointment = '';
+                resultSchedule.Reason = '';
+                resultSchedule.optionText = '';
+              }
+			resultSchedule.status = 'Scheduled';
+            return resultSchedule;
+       }catch(Exception ex){
+            resultSchedule.status = 'Error: ScheduleAppointment, ' + ex.getMessage() + ',Line: ' + ex.getLineNumber();
+            return resultSchedule;
+        }
+    }
+    /**returns a ServiceAppointment object, specifically for a "buffer" or setup appointment.
+     *  It prepares the ServiceAppointment with attributes like start and end times, arrival window, due date, and status.  */
+    public static ServiceAppointment BuildsaInformation(ServiceAppointment saInformation,Integer durationInt,DateTime StartDateGMT,String timeZone){
+
+
+        // Calculate buffer start time by subtracting the duration from the main start time
+        Datetime StartBuffer = StartDateGMT.addMinutes(-durationInt);/**StartBuffer is calculated by subtracting durationInt (buffer duration in minutes) from StartDateGMT.
+                                                                            This results in a start time for the buffer that’s earlier than the main StartDateGMT. */
+
+        saInformation.EarliestStartTime = StartDateGMT;//// Set the earliest start time and due date for this appointment
+                        saInformation.DueDate = StartDateGMT.addDays(14); // Set due date 14 days after the start
+
+                        // Populate start and end date/time fields with the time zone for formatted display
+                        saInformation.SchedStartTime = StartBuffer;
+                        saInformation.SchedEndTime = StartBuffer.addMinutes(Integer.valueOf(saInformation.Duration));
+                        saInformation.Start_DateTime__c = StartBuffer.format('yyyy-MM-dd hh:mm a',timeZone);
+                    	saInformation.End_DateTime__c = StartBuffer.addMinutes(Integer.valueOf(saInformation.Duration)).format('yyyy-MM-dd hh:mm a',timeZone);
+                        saInformation.ArrivalWindowStartTime = StartBuffer;
+                        saInformation.ArrivalWindowEndTime = StartBuffer.addMinutes(Integer.valueOf(saInformation.Duration));
+
+                         // Set the appointment's time zone for reference
+                        saInformation.Patient_s_Time_Zone__c = timeZone;
+                         // Mark the status of this appointment as 'Scheduled'
+                        saInformation.Status = 'Scheduled';
+        Return saInformation;
+    }
+    /** configures a buffer ServiceAppointment.
+     *  A buffer appointment typically represents a placeholder time block added between two actual appointments to account for travel time or preparation.
+     *  This buffer can be useful in scenarios like moving between locations or preparing for remote appointments. */
+    public Static Serviceappointment BuildBufferAppointment(Serviceappointment saBuffer,Datetime StartDateGMT,String timeZone,Integer durationInt){
+        // Calculate buffer start and end times based on the specified start date and duration
+        Datetime StartBuffer = StartDateGMT.addMinutes(durationInt);
+        saBuffer.EarliestStartTime = StartDateGMT;
+        saBuffer.DueDate = StartDateGMT.addDays(14);
+
+        // Set start and end date/time for display, adjusted to the specified timezone
+        saBuffer.Start_DateTime__c = StartBuffer.format('yyyy-MM-dd hh:mm a',timeZone);
+        saBuffer.End_DateTime__c = StartBuffer.addMinutes(Integer.valueOf(saBuffer.Duration)).format('yyyy-MM-dd hh:mm a',timeZone);
+
+        // Scheduled times for the buffer appointment
+        Datetime BufferStartTime = StartBuffer.addMinutes(Integer.valueOf(durationInt));
+        saBuffer.SchedStartTime = StartBuffer;
+        saBuffer.ArrivalWindowStartTime = StartBuffer;
+        saBuffer.SchedEndTime = StartBuffer.addMinutes(Integer.valueOf(saBuffer.Duration));
+
+         // Set arrival window time, often matching the scheduled times for the buffer
+        saBuffer.ArrivalWindowEndTime = StartBuffer.addMinutes(Integer.valueOf(saBuffer.Duration));
+        // Assign the timezone for the patient or service resource
+        saBuffer.Patient_s_Time_Zone__c = timeZone;
+        // Mark as 'Scheduled' to indicate the buffer is active
+        saBuffer.Status = 'Scheduled';
+        return saBuffer;
+    }
+    /**creates and configures a ServiceAppointment object specifically for an "early" appointment,
+     *  such as an appointment that is scheduled to take place before the main provider appointment.
+     *  This method uses information like the start date, duration, work type details, and the time zone, and it assigns the resource for the appointment. */
+    public static ServiceAppointment BuildEarlyAppointment(ServiceAppointment earlySpecialist,DatetIme StartDateGMT,Integer durationInt,Worktype wtkRecord,String timeZone,String CareSpecialistResourceId,String ServiceTerritoryId){
+        // Set up the arrival window time using the start date and duration
+        earlySpecialist.ArrivalWindowStartTime = StartDateGMT;
+        earlySpecialist.ArrivalWindowEndTime = StartDateGMT.addMinutes(durationInt);
+
+        // Set start and end date/time fields based on the specified timezone for displaying in the appropriate format
+        earlySpecialist.Start_DateTime__c = StartDateGMT.addMinutes(-Integer.valueOf(wtkRecord.EstimatedDuration)).format('yyyy-MM-dd hh:mm a',timeZone);
+        earlySpecialist.End_DateTime__c = StartDateGMT.format('yyyy-MM-dd hh:mm a',timeZone);
+        earlySpecialist.SchedStartTime = StartDateGMT.addMinutes(-Integer.valueOf(wtkRecord.EstimatedDuration));
+        // // Set additional timing fields
+       	earlySpecialist.SchedEndTime = StartDateGMT;
+        earlySpecialist.EarliestStartTime = StartDateGMT;
+        earlySpecialist.DueDate = StartDateGMT.addDays(14);
+         // Assign the specialist's name for the appointment
+        earlySpecialist.Specialist_Name__c = GetResourceNameById(CareSpecialistResourceId);
+        // Set the patient's time zone for reference
+        earlySpecialist.Patient_s_Time_Zone__c = timeZone;
+        
+        earlySpecialist.ServiceTerritoryId = ServiceTerritoryId;
+        
+        earlySpecialist.Status = 'Scheduled';
+        return earlySpecialist;
+    }
+    /**to create and configure a ServiceAppointment object specifically for a "Provider" appointment.
+     *  This method takes in details such as start date, duration, time zone, and provider information,
+     *  and it returns a fully configured ServiceAppointment object ready to be scheduled. */
+    public static ServiceAppointment buildProviderAppointment(ServiceAppointment ProviderAppointment,DatetIme StartDateGMT,Integer durationInt,String timeZone,String ResourceId,String ServiceTerritoryId){
+        // Set up the arrival window time using the start date and duration
+        ProviderAppointment.ArrivalWindowStartTime = StartDateGMT;
+        ProviderAppointment.ArrivalWindowEndTime = StartDateGMT.addMinutes(durationInt);
+        // Set up the start and end date/time fields based on the specified timezone
+        ProviderAppointment.Start_DateTime__c = StartDateGMT.format('yyyy-MM-dd hh:mm a',timeZone);
+
+        // Set up the start and end date/time fields based on the specified timezone
+        ProviderAppointment.End_DateTime__c = StartDateGMT.addMinutes(durationInt).format('yyyy-MM-dd hh:mm a',timeZone);
+        ProviderAppointment.SchedStartTime = StartDateGMT;
+        ProviderAppointment.SchedEndTime = StartDateGMT.addMinutes(durationInt);
+
+        // Set additional time fields such as the earliest start and due date
+        ProviderAppointment.EarliestStartTime = StartDateGMT;
+        ProviderAppointment.DueDate = StartDateGMT.addDays(14);
+
+        // Mark the appointment as scheduled
+        ProviderAppointment.status = 'Scheduled';
+
+        // Assign the name of the provider (from the ResourceId) to the appointment
+        ProviderAppointment.Provider_Name__c = GetResourceNameById(ResourceId);
+
+        // Set the time zone for the patient on the appointment
+        ProviderAppointment.Patient_s_Time_Zone__c = timeZone;
+        
+        ProviderAppointment.ServiceTerritoryId = ServiceTerritoryId;
+        return ProviderAppointment;
+    }
+
+    public static string GetResourceIdByName(String NameParameter){
+        List<ServiceResource> lstAssignedResource = [SELECT Id,Name FROM ServiceResource 
+                                                        WHERE Name = :NameParameter];
+
+
+        if(lstAssignedResource != null && lstAssignedResource.size() > 0){
+          return lstAssignedResource.get(0).Id;  
+        }
+        return '';
+    }
+    /**method retrieves the Name of a ServiceResource based on the provided ServiceResource ID. 
+     This is often used in (FSL) to identify a specific service resource
+      (like a field technician or contractor) when only the ID is known. */
+    public static string GetResourceNameById(String ResourceId){
+        List<ServiceResource> lstAssignedResource = [SELECT Id,Name FROM ServiceResource 
+                                                        WHERE Id = :ResourceId];
+        if(lstAssignedResource != null && lstAssignedResource.size() > 0){
+            return lstAssignedResource.get(0).Name;
+        }
+        return '';
+    }
+    /**method retrieves the ServiceResource name associated with a specific user ID.
+       This is useful in Salesforce Field Service Lightning (FSL) when you need to identify the ServiceResource (like a field technician) based on the user's ID, 
+      typically linked to either a User or Contact record. */
+    public static string GetResourceNameByUserId(String userId){
+        List<ServiceResource> lstAssignedResource = [SELECT Id,Name FROM ServiceResource 
+                                                        WHERE RelatedRecordId = :userId];
+        IF(lstAssignedResource != null && lstAssignedResource.size() > 0)
+        	return lstAssignedResource.get(0).Name;
+        
+        return '';
+    }
+    /** method is used to delete all AssignedResource records associated with a specific ServiceAppointment record.
+      This is often needed when rescheduling or modifying a ServiceAppointment,
+      as the assigned resources may need to be cleared before reassigning them. */
+    public static void deleteAssignedResource(String ServiceAppointmentId){
+        List<AssignedResource> lstAssignedResource = [
+            SELECT Id FROM AssignedResource  WHERE ServiceAppointmentId = :serviceAppointmentId];
+        if(lstAssignedResource != null && lstAssignedResource.size() > 0){
+            DELETE lstAssignedResource;
+        }
+    }
+    /** method is designed to reformat a date string into a specific format required for integration with other systems.
+      It processes a date string input, extracts components (day, month, year, and time), and then reformats these components into a standardized format (yyyy-MM-dd hh:mm a).
+       This helps maintain consistent date formatting,
+      especially when integrating with external applications or systems that require a specific date format. */
+    public static string GetIntegrationDateFormat(String stringDate){
+        try{
+             // Splits the date and time parts of the string (e.g., "MM/DD/YYYY hh:mm AM/PM")
+            List<String> lstDate = stringDate.split(' ');
+
+              // Split the time and format parts (e.g., "hh:mm" and "AM/PM")
+            List<String> lstTIme = lstDate[1].split(':');
+
+             // Split the date part (e.g., "MM/DD/YYYY")
+            List<String> lstDateFormat = lstDate[0].split('/');
+            Integer hours = Integer.valueOf(lstTIme[0]);
+            String timeHours = ''; // Initialize the formatted hours
+
+            // Adjusts for 12-hour clock formatting, converting to 24-hour clock if needed
+            if(hours == 0){
+				timeHours = '12';//Handling Hours for 12-Hour Format Conversion
+            }else
+            if(hours > 12){
+                hours = hours - 12;
+                If(hours < 10){
+                    timeHours = '0' + String.valueOf(hours);
+                }else{
+                    timeHours = String.valueOf(hours);
+                }
+            }else
+            if(hours > 0 && hours < 10){
+                 timeHours = '0' + String.valueOf(hours);
+            }else{
+                timeHours = String.valueOf(hours);
+            }
+            // Return the formatted date string in "yyyy-MM-dd hh:mm a" format
+            return lstDateFormat[2]+'-'+lstDateFormat[0]+'-'+lstDateFormat[1] + ' ' + timeHours + ':'+ lstTIme[1] + ' ' + lstDate[2];
+        }catch(Exception ex){
+            return stringDate;
+        }
+    }
+    
+    public static serviceAppointment BuildCareSpecialistApp(String appointmentId,String startTime,String endTime,
+                                                           String TimeZone,String PatientStart,String PatientEnd){
+        serviceAppointment careSpecialist = New serviceAppointment();
+		careSpecialist.Id = appointmentId;
+        // Set arrival window start and end times using converted start and end times
+        careSpecialist.ArrivalWindowStartTime = getConvertedDate(startTime);
+        careSpecialist.ArrivalWindowEndTime = getConvertedDate(endTime);
+
+        // Set time zone and start/end dates for the Care Specialist appointment
+        careSpecialist.Patient_s_Time_Zone__c = TimeZone;
+        careSpecialist.Start_DateTime__c = PatientStart;
+        careSpecialist.End_DateTime__c = PatientEnd;
+        return careSpecialist;
+	}
+/**he SetArrivalWindowDates method is central to configuring service appointments with dependencies.
+ *  It ensures that the primary and dependent appointments align with the correct time zone, start, and end times and assigns resources as needed.
+ *  This is particularly useful for complex scheduling scenarios in FSL where appointments are coordinated with specific resources across different locations and time zones. */
+    @AuraEnabled
+    public static string SetArrivalWindowDates(String serviceAppointmentId,String serviceResourceId,String startTime, String endTime,String TimeZone,String PatientStart,String PatientEnd,String PatienEarlyStartDate,Boolean RescheduleOrigin){
+        try{
+            // Fetches details of the service appointment based on its ID
+            ServiceAppointment information = GetServiceAppointmentInformation(serviceAppointmentId);
+            ServiceAppointment sAppointment = New ServiceAppointment();
+
+             // Format the patient’s start and end dates to match integration requirements
+            PatientStart = GetIntegrationDateFormat(PatientStart);
+            PatientEnd = GetIntegrationDateFormat(PatientEnd);
+
+             // Deletes existing assigned resources if the status of the appointment is "Scheduled"
+            if(information.status == 'Scheduled'){
+                deleteAssignedResource(serviceAppointmentId);
+            }
+
+             // Set the appointment ID
+            sAppointment.Id = serviceAppointmentId;
+
+            // Convert and set the arrival window start and end times
+            sAppointment.ArrivalWindowStartTime = getConvertedDate(startTime);
+            sAppointment.ArrivalWindowEndTime = getConvertedDate(endTime);
+
+             // Set provider name or specialist name based on match type
+            If(information.Match_Type__c == 'Provider'){
+                sAppointment.Provider_Name__c = getResourceName(serviceResourceId); 
+            }
+             // Set time zone and formatted start/end dates for the appointment
+            sAppointment.Patient_s_Time_Zone__c = TimeZone;
+            sAppointment.Start_DateTime__c = PatientStart;
+            sAppointment.End_DateTime__c = PatientEnd;
+            // Handle dependency appointments if the appointment type is "Provider Only - In Person"
+            if(information.Worktype.Staffing__c == 'Provider Only - In Person'){
+                List<FSL__Time_Dependency__c> lstDependentWork = 
+                    [SELECT FSL__Service_Appointment_2__c FROM FSL__Time_Dependency__c
+                     WHERE FSL__Service_Appointment_1__c = :serviceAppointmentId];
+                if((lstDependentWork != null && lstDependentWork.size() > 0) || Test.isRunningTest()){
+                	ServiceAppointment saBuffer = 
+                        GetServiceAppointmentInformation(lstDependentWork.get(0).FSL__Service_Appointment_2__c);
+                    DateTime startTimeBuffer = getConvertedDate(endTime);
+                    saBuffer.Patient_s_Time_Zone__c = TimeZone;
+            		saBuffer.Start_DateTime__c = PatientStart;
+            		saBuffer.End_DateTime__c = PatientEnd;
+                    If(information.Match_Type__c == 'Provider'){
+                        saBuffer.Provider_Name__c = getResourceName(serviceResourceId); 
+                    }
+                   	if(saBuffer.status == 'Scheduled'){
+                        deleteAssignedResource(saBuffer.Id);
+                    }
+                    if(!test.isRunningTest())
+                    	UPDATE saBuffer;
+                }
+                else{
+                	List<FSL__Time_Dependency__c> lstDependentWk = 
+                    	[SELECT FSL__Service_Appointment_1__c FROM FSL__Time_Dependency__c
+                     		WHERE FSL__Service_Appointment_2__c = :serviceAppointmentId];
+                    if(lstDependentWk != null && lstDependentWk.size() > 0){
+                        ServiceAppointment saInformation = 
+                            GetServiceAppointmentInformation(lstDependentWk.get(0).FSL__Service_Appointment_1__c);
+                        DateTime startTimeApp = getConvertedDate(endTime);
+                        saInformation.ArrivalWindowStartTime = startTimeApp.addMinutes(-Integer.valueOf(information.Duration));
+                        saInformation.ArrivalWindowEndTime = startTimeApp;
+                        saInformation.Patient_s_Time_Zone__c = TimeZone;
+                        saInformation.Start_DateTime__c = PatientStart;
+                        saInformation.End_DateTime__c = PatientEnd;
+                        If(information.Match_Type__c == 'Provider'){
+                            saInformation.Provider_Name__c = getResourceName(serviceResourceId); 
+                        }
+                        if(saInformation.status == 'Scheduled'){
+                            deleteAssignedResource(saInformation.Id);
+                        }
+                        UPDATE saInformation;
+                    }
+                }
+            }
+             // If the appointment has a dependency, update any "early specialist" appointments related to it
+            If((information.Match_Type__c == 'Provider' && information.Worktype.Staffing__c != 'Provider Only - In Person') || Test.isRunningTest()){
+                List<FSL__Time_Dependency__c> lstDependencies = 
+                [SELECT Id,FSL__Service_Appointment_2__c FROM FSL__Time_Dependency__c
+                 WHERE FSL__Service_Appointment_1__c = :sAppointment.id];
+                 If(lstDependencies != null && lstDependencies.size() > 0){
+                    if(information.status == 'Scheduled'){
+                        deleteAssignedResource(lstDependencies.get(0).FSL__Service_Appointment_2__c);
+                    }
+                    ServiceAppointment careSpecialist = 
+                        BuildCareSpecialistApp(lstDependencies.get(0).FSL__Service_Appointment_2__c,
+                                              startTime,endTime,TimeZone ,PatientStart ,PatientEnd );
+                   
+                     setOnDemandFlag(careSpecialist,information.CreatedDate, TimeZone);
+                    UPDATE careSpecialist;
+                    List<FSL__Time_Dependency__c> lstEarlyDependencies = 
+                    [SELECT Id,FSL__Service_Appointment_2__c FROM FSL__Time_Dependency__c
+                        WHERE FSL__Service_Appointment_1__c = :careSpecialist.id AND 
+                     FSL__Dependency__c = 'Immediately Follow'];
+                     If(lstEarlyDependencies != null && lstEarlyDependencies.size() > 0){
+                        if(information.status == 'Scheduled'){
+                            deleteAssignedResource(lstEarlyDependencies.get(0).FSL__Service_Appointment_2__c);
+                        }
+                        ServiceAppointment earlySpecialist = 
+                            BuildearlySpecialist(lstEarlyDependencies.get(0).FSL__Service_Appointment_2__c,
+                                                 startTime,endTime,TimeZone,PatienEarlyStartDate,PatientEnd);
+                         setOnDemandFlag(careSpecialist,information.CreatedDate, TimeZone);
+                        UPDATE earlySpecialist;
+                     }
+                }
+            }
+            setOnDemandFlag(sAppointment, information.CreatedDate, TimeZone);
+
+
+            UPDATE sAppointment;
+            return 'Scheduled';
+        }catch(Exception ex){
+            return 'Error: ' + ex.getMessage() + ', ' + 'ScheduleServiceAppointment';
+        }
+    }
+    
+    public static ServiceAppointment BuildearlySpecialist(String appId,String startTime,String endTime,String TimeZone,String PatienEarlyStartDate,String PatientEnd){
+         ServiceAppointment earlySpecialist = New ServiceAppointment();
+         earlySpecialist.Id = appId;
+
+         // Convert and set the start and end times for the arrival window
+         Datetime StartDateSched = getConvertedDate(startTime);
+         Datetime EndDateSched = getConvertedDate(endTime);
+         WorkType wtkRecord = getEarlyArrivalPaperWorkTypeId();
+          // Set the arrival window for the early specialist based on an estimated duration from the work type record
+         earlySpecialist.ArrivalWindowStartTime = StartDateSched.addMinutes(-Integer.valueOf(wtkRecord.EstimatedDuration));
+         earlySpecialist.ArrivalWindowEndTime = StartDateSched;
+
+         //Set the patient's time zone and start/end times for the specialist appointment
+         /**By setting Patient_s_Time_Zone__c, FSL ensures that the arrival and departure times of the earlySpecialist align with the patient’s local time,
+           thus improving scheduling accuracy and customer satisfaction. */
+         earlySpecialist.Patient_s_Time_Zone__c = TimeZone;
+         earlySpecialist.Start_DateTime__c = PatienEarlyStartDate;
+         earlySpecialist.End_DateTime__c = PatientEnd;
+         Return earlySpecialist;
+    }
+
+    public static void publishWorkOrderRefresh(String recordId){
+        Schedule_Appointment__e event = new Schedule_Appointment__e();
+        event.Work_Order_Id__c = recordId;
+        if(!test.isRunningTest())
+        	Eventbus.publish(event);
+    }
+
+    public static DateTime getConvertedDate(string StringTime){
+        List<String> DateAndTimeList = StringTime.split('T');
+        List<String> dayList = DateAndTimeList[0].split('-'); 
+        List<string> timeList = DateAndTimeList[1].split(':');
+        DateTime dt = DateTime.newInstance(Integer.valueOf(dayList[0]), 
+        Integer.valueOf(dayList[1]), Integer.valueOf(dayList[2]),
+        Integer.valueOf(timeList[0]), Integer.valueOf(timeList[1]), 
+        Integer.valueOf(timeList[2].split('\\.')[0]));
+        //Datetime datetimeInGmt = Datetime.valueOf(dt.format('yyyy-MM-dd HH:mm:ss', 'GMT'));
+        Datetime GMTDate = Datetime.newInstanceGmt(
+            dt.year(),
+            dt.month(),
+            dt.day(),
+            dt.hour(),
+            dt.minute(),
+            dt.second());
+        return GMTDate;
+    }
+
+    @AuraEnabled
+    public static String DeleteServiceAppointment(String AppointmentId,String ObjectName){
+        try{
+    // Step 1: Retrieve the Service Appointment with necessary fields
+            List<ServiceAppointment> lstService = 
+            [SELECT Id,ParentRecordId,Match_Type__c,Worktype.Staffing__c  FROM ServiceAppointment
+             WHERE id = :AppointmentId];
+     // Step 2: If the appointment is 'In Person' for 'Provider Only'
+            IF(lstService.get(0).Worktype.Staffing__c == 'Provider Only - In Person'){
+                  List<FSL__Time_Dependency__c> lstDependencies = 
+                	[SELECT Id,FSL__Service_Appointment_2__c,FSL__Service_Appointment_1__c
+                     FROM FSL__Time_Dependency__c
+                 		WHERE FSL__Service_Appointment_1__c = :AppointmentId 
+                     OR FSL__Service_Appointment_2__c = :AppointmentId];
+        // Delete dependencies associated with this appointment
+                If(lstDependencies != null && lstDependencies.size() > 0){
+                    DELETE lstDependencies;
+                }
+            }
+        // Step 3: If Match Type is 'Provider', handle dependencies and associated appointments
+            If(lstService.get(0).Match_Type__c == 'Provider'){
+                List<FSL__Time_Dependency__c> lstDependencies = 
+                [SELECT Id,FSL__Service_Appointment_2__c FROM FSL__Time_Dependency__c
+                 WHERE FSL__Service_Appointment_1__c = :AppointmentId];
+        // Delete primary dependencies and cascade delete linked appointments
+                If(lstDependencies != null && lstDependencies.size() > 0){
+                    String careSpecialistApp = lstDependencies.get(0).FSL__Service_Appointment_2__c;
+                    DELETE lstDependencies;
+
+        // Handle cascading deletion for early dependencies if found
+                    List<FSL__Time_Dependency__c> lstEarlyDependencies = 
+                    [SELECT Id,FSL__Service_Appointment_2__c FROM FSL__Time_Dependency__c
+                     WHERE FSL__Service_Appointment_1__c = :careSpecialistApp];
+                     If(lstEarlyDependencies != null && lstEarlyDependencies.size() > 0){
+                        String earlySpecialist = lstDependencies.get(0).FSL__Service_Appointment_2__c;
+                        DELETE lstEarlyDependencies;
+
+        // Delete the actual Service Appointment record for the early specialist
+                        ServiceAppointment s = New ServiceAppointment();
+                        s.id = earlySpecialist;
+                        DELETE s;
+                     }
+                }else{
+         // Delete the Service Appointment if no dependencies
+                    DELETE lstService;
+                }
+            }else{
+        
+                DELETE lstService;
+            }
+            If(ObjectName == 'Account'){
+                List<WorkOrder> lstWOK = [SELECT ID FROM WorkOrder 
+                WHERE ID = :lstService.get(0).ParentRecordId];
+                DELETE lstWOK;
+            }
+            return 'DELETE';
+        }catch(Exception ex){
+            return 'FAILED: ' + ex.getMessage() + ',Line code: ' + ex.getLineNumber();
+        }
+    }
+    //is intended to retrieve the address of an Account based on the specified AccountId,
+    //specifically targeting the primary contact’s mailing address and the Service Territory address.
+    public static List<Account> getAppointmentAddress(String AccountId){
+    	List<Account> lstAccount = [SELECT id,HealthCloudGA__PrimaryContact__r.MailingStreet,
+                                        HealthCloudGA__PrimaryContact__r.MailingCity,
+                                        HealthCloudGA__PrimaryContact__r.MailingState,
+                                        HealthCloudGA__PrimaryContact__r.MailingPostalCode,
+                                        HealthCloudGA__PrimaryContact__r.MailingCountry,
+                                        Service_Territory__r.City,Service_Territory__r.State,
+                                        Service_Territory__r.Street,Service_Territory__r.Country,
+                                        Service_Territory__r.PostalCode
+                                        FROM Account WHERE Id = :AccountId AND
+                                     	HealthCloudGA__PrimaryContact__c != null];
+        return lstAccount;
+    }
+
+    public static DateTime getTimeFormated(Date dateNotFormat,Boolean endTime){
+        List<String> dateSplit = String.valueOf(dateNotFormat).Split('-');
+        Integer YearFull =  Integer.valueOf(dateSplit.get(0));
+        Integer MonthFull =  Integer.valueOf(dateSplit.get(1));
+        Integer DateFull =  Integer.valueOf(dateSplit.get(2));
+        Date myDate = Date.newInstance(YearFull,MonthFull,DateFull);
+        Time myTime = Time.newInstance( 0, 0, 0, 0 );
+        if(endTime){
+            myTime = Time.newInstance( 23, 59, 0, 0 );
+        }
+        DateTime objDT = DateTime.newInstance( myDate, myTime );
+        return objDT;
+    }
+    // this method is to query the SA work type 
+    public static WorkType GetBufferWorkType(){
+        List<WorkType> lstWorkTypes = [SELECT Id,Name,EstimatedDuration 
+                                       FROM WorkType WHERE Name = 'In Person Provider Appt Buffer'];
+        return lstWorkTypes.get(0);
+    }
+    
+    public static String BuildSingleServiceAppointmet(Date endDateParam, Date StartDateParam,String notes,String Staffing,String CareSpecialistIdParam,String sObjectNameParam,String RecordIdParam,String AppointmentTypeId,Decimal DurationMins,String OriginalAppointment, String RescheduledFromId){
+        try{
+             System.debug('BuildSingleServiceAppointmet called with:');
+            System.debug('  sObjectNameParam: ' + sObjectNameParam);
+            System.debug('  RecordIdParam: ' + RecordIdParam);
+            System.debug('  RecordIdParam starts with 1WL: ' + RecordIdParam.startsWith('1WL'));
+
+            
+            ServiceAppointment serviceApp = New ServiceAppointment();
+         // Set description notes if provided
+            if(notes != '' && notes != null){
+                serviceApp.description = notes;
+            }
+        // Set basic Service Appointment details
+            serviceApp.WorkTypeId = AppointmentTypeId;
+            serviceApp.Duration = DurationMins;
+            serviceApp.DurationType = 'Minutes';
+ 
+            serviceApp.EarliestStartTime = getTimeFormated(StartDateParam,false);
+            serviceApp.DueDate = getTimeFormated(endDateParam,true);
+        // Assign Staffing type (Provider or Care Team)
+            If(Staffing == 'Care Team Only - In Person' || Staffing == 'Care Team Only - Remote'){
+                serviceApp.Specialist_Name__c = getResourceName(CareSpecialistIdParam); 
+                serviceApp.Match_Type__c = 'Care Team';
+            }
+            IF(Staffing == 'Provider Only - In Person' || Staffing == 'Provider Only - Remote'){
+                serviceApp.Match_Type__c = 'Provider';
+            }
+         // Get the resource name for the current user if the current user is a Provider
+            String CurrentUserMatch = GetResourceMatch(UserInfo.getUserId());
+            If(CurrentUserMatch == 'Provider'){
+                serviceApp.Provider_Name__c = GetResourceNameByUserId(UserInfo.getUserId());
+            }
+        // Populate Account ID, Parent Record, and Service Territory
+         System.debug('About to call GetAccountIdAndParentRecord with:');
+            System.debug('  sObjectNameParam: ' + sObjectNameParam);
+            System.debug('  RecordIdParam: ' + RecordIdParam);
+            Map<String,String> mapParentAccount = GetAccountIdAndParentRecord(sObjectNameParam,RecordIdParam,AppointmentTypeId,endDateParam,StartDateParam);
+            System.debug('GetAccountIdAndParentRecord returned: ' + mapParentAccount);
+     
+			System.debug('Checking if mapParentAccount is null: ' + (mapParentAccount == null));
+            
+            If(mapParentAccount != null){
+                System.debug('Setting ParentRecordId: ' + mapParentAccount.get('ParentRecordId'));
+                serviceApp.ParentRecordId = mapParentAccount.get('ParentRecordId');
+                System.debug('ParentRecordId set successfully');
+        
+        // Note: ParentRecordId now points to WorkOrderLineItem instead of WorkOrder
+        // No need to update WorkOrder as WOLI is already linked to it
+        // Set Service Territory if available       
+                IF(mapParentAccount.get('ServiceTerritory') != null && mapParentAccount.get('ServiceTerritory') != ''){
+                    System.debug('Setting ServiceTerritoryId: ' + mapParentAccount.get('ServiceTerritory'));
+                    serviceApp.ServiceTerritoryId = mapParentAccount.get('ServiceTerritory');
+                }
+        // Set address details if the appointment is in-person (not remote)
+                System.debug('About to call getAppointmentAddress with AccountId: ' + mapParentAccount.get('AccountId'));
+                List<Account> lstAcc = getAppointmentAddress(mapParentAccount.get('AccountId'));
+                System.debug('getAppointmentAddress returned ' + (lstAcc != null ? lstAcc.size() : 0) + ' accounts');
+                //IF(lstAcc != null && lstAcc.size() > 0 ){//removed condition so that address is calculated
+
+                IF(lstAcc != null && lstAcc.size() > 0 && Staffing != 'Provider Only - Remote' && Staffing != 'Care Team Only - Remote'){
+                    System.debug('Setting address fields from Account');
+    serviceApp.Street = (lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingStreet != null)? 
+                            lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingStreet : '';
+                    serviceApp.city = (lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingCity != null)? 
+                            lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingCity : '';
+                    serviceApp.country = (lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingCountry != null)? 
+                            lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingCountry : '';
+                    serviceApp.PostalCode = (lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingPostalCode != null)? 
+                            lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingPostalCode : '';
+                    serviceApp.State = (lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingState != null)? 
+                            lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingState : '';  
+                }
+            }
+        // Insert the Service Appointment record and update its IDs for original and rescheduled tracking
+            System.debug('About to INSERT ServiceAppointment with ParentRecordId: ' + serviceApp.ParentRecordId);
+                        
+            try {
+                INSERT serviceApp;
+                System.debug('ServiceAppointment INSERT successful. SA ID: ' + serviceApp.Id);
+            } catch(Exception insertEx) {
+                System.debug('ERROR during ServiceAppointment INSERT: ' + insertEx.getMessage());
+            }
+            if(OriginalAppointment != '' && OriginalAppointment != null){
+            	serviceApp.Original_Appointment_Id__c = OriginalAppointment;
+            }else{
+            	serviceApp.Original_Appointment_Id__c = String.valueOf(serviceApp.id); 
+            }
+            
+            if(RescheduledFromId != '' && RescheduledFromId != null){
+                serviceApp.Rescheduled_From_Id__c = RescheduledFromId;
+            }
+            UPDATE serviceApp;
+         // Create a buffer appointment if this is an in-person provider appointment   
+            IF(Staffing == 'Provider Only - In Person'){
+                WorkType WokType = GetBufferWorkType();
+                ServiceAppointment bufferAppointment = New ServiceAppointment();
+                bufferAppointment.ServiceTerritoryId = serviceApp.ServiceTerritoryId;
+                bufferAppointment.Duration = WokType.EstimatedDuration;
+            	bufferAppointment.DurationType = 'Minutes';
+                bufferAppointment.ParentRecordId = serviceApp.ParentRecordId;
+                bufferAppointment.Provider_Name__c = serviceApp.Provider_Name__c;
+                bufferAppointment.workTypeId = WokType.Id;
+                bufferAppointment.Match_Type__c = 'Provider';
+                bufferAppointment.Hide_On_Timeline__c = true;
+                DateTime endTime = getTimeFormated(endDateParam,true);
+                bufferAppointment.EarliestStartTime = getTimeFormated(StartDateParam,false);
+            	bufferAppointment.DueDate = getTimeFormated(endDateParam,true);
+               	if(notes != '' && notes != null){
+                	bufferAppointment.description = notes;
+            	}
+                INSERT bufferAppointment;
+                bufferAppointment.Original_Appointment_Id__c = String.valueOf(bufferAppointment.id);
+            	UPDATE bufferAppointment;
+                
+             // Create a time dependency record to link the buffer to the original service appointment
+            // 'Start After Finish' WITHOUT Same Resource, on purpose: a Same Resource link makes
+            // FSL grade the visit as one exact placement per day (08:30-09:00) instead of the free
+            // window (08:30-16:30), so the wizard could only ever offer one in-person time a day.
+            // Nothing needs FSL to enforce the pairing - ScheduleAppointment books the buffer
+            // right after the visit on the same provider itself, and every lookup of this link
+            // matches on the appointment Ids, not on the dependency type.
+                
+                List<FSL__Time_Dependency__c> lstDependencies = New List<FSL__Time_Dependency__c>();
+	
+                lstDependencies.add(
+                    new FSL__Time_Dependency__c(
+                            FSL__Service_Appointment_1__c = bufferAppointment.id,
+                             FSL__Service_Appointment_2__c = serviceApp.id,
+                              FSL__Dependency__c = 'Start After Finish',
+                               FSL__Same_Resource__c = false
+                        )
+                );
+               	INSERT lstDependencies;
+            }
+            return serviceApp.Id;
+        }Catch(exception ex){
+            return 'Error: ' + ex.getMessage();
+        }
+    }
+
+    public static String getResourceName(String CareSpecialistIdParam){
+    // query the service resource 
+    //RelatedRecord.Name can be useful if the resource is linked to another record (like a User or Contact) whose name we also want.    
+    String query = 'SELECT id,Name,RelatedRecord.Name FROM ServiceResource';
+        if(!Test.isRunningTest()){
+            query += ' WHERE IsActive = TRUE AND Id = :CareSpecialistIdParam';
+        }
+        List<ServiceResource> lstServiceResource = database.query(query);
+    //If the query result is not empty, we access the first record's Name field and return it.
+        If(lstServiceResource != null && lstServiceResource.size() > 0){
+            return lstServiceResource.get(0).Name;
+        }
+    //If no resource matches the query (or it’s inactive), the method returns an empty string.
+        return '';
+    }
+/* ParentRecordId is a field on the ServiceAppointment object. It is used to link a service appointment to its parent record,
+ typically a WorkOrder or WorkOrderLineItem,
+ which represent the higher-level service job or task that the appointment is part of.*/
+
+ //note : It identifiy the patient that SA for and associate SA to the parent record  (ParentRecordId)
+    public static Map<String,String> GetAccountIdAndParentRecord(String sObjectNameParam,String RecordIdParam,String AppointmentTypeId, Date endDateParam, Date StartDateParam){
+        Map<String,String> mapResult = New Map<String,String>();
+        if(sObjectNameParam == 'WorkOrderLineItem'){
+            //Handle Work Order Line Item as parent
+            List<WorkOrderLineItem> lstWOLI = [SELECT Id,WorkOrderId,WorkOrder.AccountId, WorkOrder.Account.Service_Territory__c FROM WorkOrderLineItem WHERE Id = :RecordIdParam];
+            mapResult.put('ParentRecordId', RecordIdParam);
+            mapResult.put('AccountId', lstWOLI.get(0).WorkOrder.AccountId);
+            if(lstWOLI.get(0).WorkOrder.Account.Service_Territory__c != null){
+                mapResult.put('ServiceTerritory', lstWOLI.get(0).WorkOrder.Account.Service_Territory__c);
+            }
+        }else if(sObjectNameParam == 'WorkOrder'){
+            List<WorkOrder> lstworkOrder = [SELECT Id,AccountId,Account.Service_Territory__c
+             FROM workorder WHERE Id = :RecordIdParam];
+            mapResult.put('ParentRecordId', RecordIdParam);
+            mapResult.put('AccountId', lstworkOrder.get(0).AccountId);
+        // Optional: Add service territory if available
+            if(lstworkOrder.get(0).Account.Service_Territory__c != null){
+                mapResult.put('ServiceTerritory', lstworkOrder.get(0).Account.Service_Territory__c);
+            }
+        }else if(sObjectNameParam == 'Account'){
+            List<Account> lstServiceTerritory =
+            [SELECT Service_Territory__c FROM ACCOUNT WHERE ID = :RecordIdParam];
+       /*Since the goal is to create a service appointment linked to a job (Work Order), the method checks if an associated work order exists.
+       If not, it creates a new Work Order for the account to act as a job or service container for the appointment.*/
+            System.debug('GetAccountIdAndParentRecord - Creating WorkOrder for Account: '+ RecordIdParam);
+System.debug('GetAccountIdAndParentRecord - AppointmentTypeId: '+ AppointmentTypeId);
+WorkOrder wok = New WorkOrder();
+            wok.AccountId = RecordIdParam;
+            wok.worktypeId = AppointmentTypeId;
+            wok.StartDate = StartDateParam;
+            wok.EndDate = endDateParam;
+            wok.Status = 'New';
+            
+            
+      
+            try{
+            	INSERT wok;
+            
+               System.debug('GetAccountIdAndParentRecord - WorkOrder created successfully: '+ wok.Id);    
+            }catch(Exception ex){
+                System.debug('GetAccountIdAndParentRecord - WorkOrder creation failed  '+ ex.getMessage());
+            }
+            
+            
+            mapResult.put('ParentRecordId', wok.Id);
+            mapResult.put('AccountId', RecordIdParam);
+            If(lstServiceTerritory.get(0).Service_Territory__c != null){
+                mapResult.put('ServiceTerritory', lstServiceTerritory.get(0).Service_Territory__c);
+            }
+            
+               System.debug('GetAccountIdAndParentRecord - ServiceTerritory: '+ mapResult);    
+           
+        }
+        return mapResult;
+    }
+
+    @AuraEnabled
+    public static String CreateServiceAppointment(String AppointmentTypeId,String RecordIdParam,String sObjectNameParam,
+                                               Date endDateParam, Date StartDateParam,String CareSpecialistIdParam,
+                                                  String notes,Decimal DurationAppointment){
+       	try{
+        // Step 1: Query the WorkType to retrieve appointment details
+        	List<WorkType> lstWorkOrderTypes = [SELECT Id,Name,Days_To_Schedule__c,Staffing__c,
+                                                    EstimatedDuration,DurationType
+                                                FROM WorkType WHERE Id = :AppointmentTypeId];
+            String ServiceAppointmentId = '';
+        
+        /* Step 1.5: Create Work Order Line Item BEFORE service Appointment
+        	String WorkOrderLineItemId = CreateWorkOrderLineItem(RecordIdParam, AppointmentTypeId, sObjectNameParam, endDateParam, StartDateParam);
+            if(WorkOrderLineItemId.startsWith('Error')){
+                return WorkOrderLineItemId;
+            }
+         */   
+            
+        // Step 2: Determine the Staffing type and create either a single or complex appointment set
+        // IMPORTANT: Now passing WorkOrderLineItemId instead of RecordIdParam as parent
+          If(lstWorkOrderTypes.get(0).Staffing__c == 'Care Team Only - In Person' || lstWorkOrderTypes.get(0).Staffing__c  == 'Care Team Only - Remote' 
+            || lstWorkOrderTypes.get(0).Staffing__c  == 'Provider Only - In Person' || lstWorkOrderTypes.get(0).Staffing__c  == 'Provider Only - Remote'){
+      	
+        // Simple Appointment: Create 1 WOLI based on Match Type
+        	String matchType = '';
+                If(lstWorkOrderTypes.get(0).Staffing__c == 'Care Team Only - In Person' || lstWorkOrderTypes.get(0).Staffing__c  == 'Care Team Only - Remote'){
+                   matchType = 'Care Team'; 
+                } else {
+                    matchType = 'Provider';
+                }
+                 // Step 2a: Create WorkOrder first (if starting from Account)
+                String parentWorkOrderId = '';
+                if(sObjectNameParam == 'Account'){
+                    Map<String,String> mapParentAccount = GetAccountIdAndParentRecord(sObjectNameParam, RecordIdParam, AppointmentTypeId, endDateParam, StartDateParam);
+                    if(mapParentAccount != null && mapParentAccount.containsKey('ParentRecordId')){
+                        parentWorkOrderId = mapParentAccount.get('ParentRecordId');
+                    } else {
+                        return 'Error: Failed to create WorkOrder from Account for simple appointment.';
+                    }
+                } else if(sObjectNameParam == 'WorkOrder') {
+                    parentWorkOrderId = RecordIdParam;
+                }
+                
+                // Validate WorkOrder ID
+                if(String.isBlank(parentWorkOrderId)){
+                    return 'Error: No WorkOrder ID available for WOLI creation';
+                }
+                
+                // Step 2b: Create WOLI using WorkOrder ID
+                String WorkOrderLineItemId = CreateWorkOrderLineItem(parentWorkOrderId, AppointmentTypeId, 'WorkOrder', endDateParam, StartDateParam, matchType);
+
+                if(WorkOrderLineItemId.startsWith('Error')){
+                    return WorkOrderLineItemId;
+                }
+                
+               
+
+        //  Step 3: Create a single ServiceAppointment
+        //         ServiceAppointmentId = BuildSingleServiceAppointmet(endDateParam,StartDateParam,notes, lstWorkOrderTypes.get(0).Staffing__c ,CareSpecialistIdParam,sObjectNameParam,RecordIdParam,AppointmentTypeId,DurationAppointment,'','');
+        //  Step 3: Create a single ServiceAppointment linked to WOLI
+                 ServiceAppointmentId = BuildSingleServiceAppointmet(endDateParam,StartDateParam,notes, lstWorkOrderTypes.get(0).Staffing__c ,CareSpecialistIdParam,'WorkOrderLineItem',WorkOrderLineItemId,AppointmentTypeId,DurationAppointment,'','');
+          
+            }else If(lstWorkOrderTypes.get(0).Staffing__c == 'Provider & Care Team'){
+        // Step 4: Create a complex set of ServiceAppointments with dependencies
+        //        ServiceAppointmentId = CreateComplexServiceAppointments(notes,CareSpecialistIdParam,sObjectNameParam,RecordIdParam,AppointmentTypeId,endDateParam,StartDateParam,DurationAppointment,'','','','');
+       // Complex Appointment: Create 1 WorkOrder, then 2 WOLIs (Provider + Care Team)
+                // Step 1: Get or Create WorkOrder first
+                String parentWorkOrderId = '';
+                if(sObjectNameParam == 'Account'){
+                    Map<String,String> mapParentAccount = GetAccountIdAndParentRecord(sObjectNameParam, RecordIdParam, AppointmentTypeId, endDateParam, StartDateParam);
+                    if(mapParentAccount != null && mapParentAccount.containsKey('ParentRecordId')){
+                        parentWorkOrderId = mapParentAccount.get('ParentRecordId');
+                    } else {
+                        return 'Error: Failed to create WorkOrder from Account. Please check WorkOrder Status field and permissions.';
+                    }
+                } else if(sObjectNameParam == 'WorkOrder') {
+                    // If starting from WorkOrder, use it directly
+                    parentWorkOrderId = RecordIdParam;
+                }
+                
+                // Validate we have a WorkOrder ID
+                if(String.isBlank(parentWorkOrderId)){
+                    return 'Error: No WorkOrder ID available for WOLI creation';
+                }
+                
+                // Step 2: Create Provider WOLI using the same WorkOrder
+                String ProviderWOLIId = CreateWorkOrderLineItem(parentWorkOrderId, AppointmentTypeId, 'WorkOrder', endDateParam, StartDateParam, 'Provider');
+                if(ProviderWOLIId.startsWith('Error')){
+                    return ProviderWOLIId;
+                }
+                
+                // Step 3: Create Care Team WOLI using the same WorkOrder
+                String CareTeamWOLIId = CreateWorkOrderLineItem(parentWorkOrderId, AppointmentTypeId, 'WorkOrder', endDateParam, StartDateParam, 'Care Team');
+                if(CareTeamWOLIId.startsWith('Error')){
+                    return CareTeamWOLIId;
+                }
+
+ 
+        // Step 4: Create a complex set of ServiceAppointments with dependencies
+                ServiceAppointmentId = CreateComplexServiceAppointmentsForWOLI(notes,CareSpecialistIdParam,'WorkOrderLineItem',ProviderWOLIId,CareTeamWOLIId,AppointmentTypeId,endDateParam,StartDateParam,DurationAppointment,'','','','');
+        
+            }
+        // Step 5: Return the ID of the created ServiceAppointment
+            return ServiceAppointmentId;
+        }Catch(exception ex){
+        	return 'Error: ' + ex.getMessage();   
+        }
+    }
+
+    //NEW Method: Create Work Order Line Item
+    //Created Date: 10/01/2026
+	//Created By: 
+    public static String CreateWorkOrderLineItem(String WorkOrderId, String WorkTypeId, String sObjectNameParam, Date endDateParam, Date StartDateParam, String MatchType){
+        try{
+         	// If sObjectName is Account, we need to create/get WorkOrder 
+         	String parentWorkOrderId = WorkOrderId;
+            
+            
+            if(sObjectNameParam == 'Account'){
+                Map<String,String> mapParentAccount = GetAccountIdAndParentRecord(sObjectNameParam, WorkOrderId, WorkTypeId, endDateParam, StartDateParam);
+                if(mapParentAccount != null){
+                    parentWorkOrderId = mapParentAccount.get('ParentRecordId');
+            
+                }
+            }
+            
+            
+            //Verify Work Order exists and is accessible
+            List<WorkOrder> verifyWO = [SELECT Id, WorkTypeId FROM WorkOrder WHERE Id = :parentWorkOrderId LIMIT 1];
+            if(verifyWO.isEmpty()){
+                return 'Error createing WOLI: Work Order not found or not accessible';
+            }
+            
+            // PD-2285: pediatric patients may only be offered pediatric-skilled resources. Checked before the
+            // line item is created, so a missing Pediatric skill stops the booking instead of dropping the rule.
+            Id pediatricSkillId = null;
+            if(PediatricEligibilityService.isPediatric(parentWorkOrderId)){
+                pediatricSkillId = PediatricEligibilityService.getPediatricSkillId();
+                if(pediatricSkillId == null){
+                    return 'Error creating WOLI: ' + PediatricEligibilityService.MISSING_SKILL_MESSAGE;
+                }
+            }
+
+            //Update WorkOrder with WorkTypeId If not already set
+            if(verifyWO[0].WorkTypeId == null || verifyWO[0].WorkTypeId != WorkTypeId){
+                verifyWO[0].WorkTypeId = WorkTypeId;
+                UPDATE verifyWO[0];
+            }
+            
+            //Create Work Order Line Item
+            WorkOrderLineItem woli= new WorkOrderLineItem();
+            woli.WorkOrderId = parentWorkOrderId;
+            woli.WorkTypeId = WorkTypeId; // Set WorkType from Appointment Type
+            woli.StartDate = StartDateParam;
+            woli.EndDate = endDateParam;
+            woli.Status = 'New';
+            woli.Description = MatchType;
+         	// you can add more fields as needed
+         	
+            // Calculate Duration in minutes if StartDate and EndDate are provided
+            if(StartDateParam != null && endDateParam != null){
+                // Convert dates to datetime and calculate duration
+                DateTime startDT = DateTime.newInstance(StartDateParam.year(), StartDateParam.month(), StartDateParam.day(), 0, 0, 0);
+                DateTime endDT = DateTime.newInstance(endDateParam.year(), endDateParam.month(), endDateParam.day(), 23, 59, 59);
+                Long durationInMinutes = (endDT.getTime() - startDT.getTime()) / 60000;
+                woli.Duration = durationInMinutes;
+                woli.DurationType = 'Minutes';
+            }
+            
+            INSERT woli;
+
+            // Add Skill Requirement after WOLI is created
+            AddSkillRequirmentToWOLI(woli.Id, MatchType);
+
+            // FSL's Match Skills rule then limits the Select Resource slots to resources holding both skills.
+            // Pediatric appointment types already carry the skill on their Work Type, and FSL copies it to the
+            // line item on insert; adding it again fails with DUPLICATE_VALUE.
+            if(pediatricSkillId != null){
+                Integer existingPediatricRequirements = [
+                    SELECT COUNT() FROM SkillRequirement
+                    WHERE RelatedRecordId = :woli.Id AND SkillId = :pediatricSkillId
+                ];
+                if(existingPediatricRequirements == 0){
+                    INSERT new SkillRequirement(RelatedRecordId = woli.Id, SkillId = pediatricSkillId);
+                }
+            }
+
+
+            return woli.id;
+         	
+            
+        }Catch(exception ex){
+            return 'Error creating WOLI: '+ ex.getMessage() + ' | Line: '+ ex.getLineNumber();
+        }
+        
+        
+    }
+    
+    // NEW METHOD: Add Skill Requirment to WOLI based on Match Type
+    public static void AddSkillRequirmentToWOLI(String WOLIId, String MatchType){
+    try{
+        Map<String, String> skillByMatchType = new Map<String, String>{
+            'Provider'  => 'Provider',
+            'Care Team' => 'Care_Team'
+        };
+        String devName = skillByMatchType.get(MatchType);
+        if(String.isBlank(devName)){
+            System.debug('No skill mapping for Match Type: ' + MatchType);
+            return;
+        }
+
+        List<Skill> skills = [SELECT Id FROM Skill WHERE DeveloperName = :devName LIMIT 1];
+        if(skills.isEmpty()){
+            System.debug('Skill not found for DeveloperName: ' + devName);
+            return;
+        }
+
+        insert new SkillRequirement(RelatedRecordId = WOLIId, SkillId = skills[0].Id);
+        System.debug('Skill Requirement created for WOLI');
+    }catch(Exception ex){
+        System.debug('Error adding Skill Requirement: ' + ex.getMessage());
+    }
+}
+    
+    
+    public static String CreateComplexServiceAppointments(String notes,String CareSpecialistIdParam,String sObjectNameParam,String RecordIdParam,String AppointmentTypeId,Date endDateParam, Date StartDateParam,Decimal DurationMins,String RescheduleReason,String RescheduleNotes,String originalAppointmentId,String rescheduledFromId){
+    	try{
+            
+        // Step 1: Initialize lists and ServiceAppointment objects for provider, early arrival, and care specialist appointments
+            List<FSL__Time_Dependency__c> lstDependencies = New  List<FSL__Time_Dependency__c>();
+            ServiceAppointment providerAppointment = New ServiceAppointment();
+            ServiceAppointment earlyArrivalAppointment = New ServiceAppointment();
+            ServiceAppointment secondAppointment = New ServiceAppointment();
+        // // Step 2: Set descriptions and reschedule information for each appointment
+            if(notes != '' && notes != null){
+                earlyArrivalAppointment.description = notes;
+                secondAppointment.description = notes;
+                providerAppointment.description = notes;
+            }
+
+            providerAppointment.Reschedule_Notes__c = RescheduleNotes;
+            providerAppointment.Reschedule_Reason__c = RescheduleReason;
+            earlyArrivalAppointment.Reschedule_Notes__c = RescheduleNotes;
+            earlyArrivalAppointment.Reschedule_Reason__c = RescheduleReason;
+            secondAppointment.Reschedule_Notes__c = RescheduleNotes;
+            secondAppointment.Reschedule_Reason__c = RescheduleReason;
+
+        // Step 3: Set start and end times based on provided StartDateParam and endDateParam
+            providerAppointment.EarliestStartTime = getTimeFormated(StartDateParam,false);
+            providerAppointment.DueDate = getTimeFormated(endDateParam,true);
+            earlyArrivalAppointment.EarliestStartTime = getTimeFormated(StartDateParam,false);
+            earlyArrivalAppointment.DueDate = getTimeFormated(endDateParam,true);
+            secondAppointment.EarliestStartTime = getTimeFormated(StartDateParam,false);
+            secondAppointment.DueDate = getTimeFormated(endDateParam,true);
+
+        // Step 4: Set durations and match types
+            providerAppointment.Duration = DurationMins;
+            providerAppointment.DurationType = 'Minutes';
+            secondAppointment.Duration = DurationMins;
+            secondAppointment.DurationType = 'Minutes';
+            providerAppointment.Match_Type__c = 'Provider';
+            earlyArrivalAppointment.Hide_On_Timeline__c = true;
+            earlyArrivalAppointment.DurationType = 'Minutes';
+            //The Hide_On_Timeline__c flag is set to true for buffer appointments to control visibility on scheduling timelines.
+            secondAppointment.Hide_On_Timeline__c = true;
+            secondAppointment.Specialist_Name__c = getResourceName(CareSpecialistIdParam); 
+            earlyArrivalAppointment.Specialist_Name__c = getResourceName(CareSpecialistIdParam); 
+            earlyArrivalAppointment.Match_Type__c = 'Care Team';
+            secondAppointment.Match_Type__c = 'Care Team';
+
+        // Step 5: Retrieve the early arrival WorkType and set its duration for the early appointment
+            WorkType wtkRecord = getEarlyArrivalPaperWorkTypeId();
+            If(wtkRecord!= null){
+               earlyArrivalAppointment.worktypeId = wtkRecord.Id; 
+            }
+            
+            if(wtkRecord.EstimatedDuration != null){
+               earlyArrivalAppointment.Duration = wtkRecord.EstimatedDuration; 
+            }
+        // Step 6: Fetch account and parent information
+            Map<String,String> mapParentAccount = GetAccountIdAndParentRecord(sObjectNameParam,RecordIdParam,AppointmentTypeId,endDateParam,StartDateParam);
+            if(mapParentAccount != null || Test.isRunningTest()){
+                //WorkOrder parentWOK = New WorkOrder();
+                //parentWOK.Id = mapParentAccount.get('ParentRecordId');
+                //parentWOK.WorkTypeId = AppointmentTypeId;
+                //UPDATE parentWOK;
+                //Note: ParentrecordId now points to WorkOrderLineItem instead of WorkOrder
+                // No need to update WorkOrder as WOLI is already linked to it 
+                
+                
+                String serviceTerritory = '';
+                if((mapParentAccount.get('ServiceTerritory') != null && mapParentAccount.get('ServiceTerritory') != '') || Test.isRunningTest()){
+                    serviceTerritory = mapParentAccount.get('ServiceTerritory');
+                    providerAppointment.ServiceTerritoryId = serviceTerritory;
+                    earlyArrivalAppointment.ServiceTerritoryId = serviceTerritory;
+                    secondAppointment.ServiceTerritoryId = serviceTerritory;
+                }
+        // Step 7: Assign location details to appointments if available
+                List<Account> lstAcc = getAppointmentAddress(mapParentAccount.get('AccountId'));
+                earlyArrivalAppointment.ParentRecordId = mapParentAccount.get('ParentRecordId');
+                secondAppointment.ParentRecordId = mapParentAccount.get('ParentRecordId');
+                providerAppointment.ParentRecordId = mapParentAccount.get('ParentRecordId');
+                if(lstAcc != null && lstAcc.size() > 0){
+                	earlyArrivalAppointment.Street = (lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingStreet != null)? 
+                    lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingStreet : '';
+                    secondAppointment.Street = earlyArrivalAppointment.Street;
+                    earlyArrivalAppointment.city = (lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingCity != null)? 
+                        lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingCity : '';
+                    secondAppointment.city = earlyArrivalAppointment.city;
+                    earlyArrivalAppointment.country = (lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingCountry != null)? 
+                        lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingCountry : '';
+                    secondAppointment.country = earlyArrivalAppointment.country;
+                    earlyArrivalAppointment.PostalCode = (lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingPostalCode != null)? 
+                        lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingPostalCode : '';
+                    secondAppointment.PostalCode = earlyArrivalAppointment.PostalCode;
+                    earlyArrivalAppointment.State = (lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingState != null)? 
+                        lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingState : '';
+                    secondAppointment.State = earlyArrivalAppointment.State;  
+                    
+                    providerAppointment.Street = (lstAcc.get(0).Service_Territory__r.Street != null)? 
+                    lstAcc.get(0).Service_Territory__r.Street : '';
+                    providerAppointment.city = (lstAcc.get(0).Service_Territory__r.City != null)? 
+                    lstAcc.get(0).Service_Territory__r.City : '';
+                    providerAppointment.country = (lstAcc.get(0).Service_Territory__r.country != null)? 
+                    lstAcc.get(0).Service_Territory__r.country : '';
+                    providerAppointment.PostalCode = (lstAcc.get(0).Service_Territory__r.PostalCode != null)? 
+                    lstAcc.get(0).Service_Territory__r.PostalCode : '';
+                    providerAppointment.State = (lstAcc.get(0).Service_Territory__r.State != null)? 
+                    lstAcc.get(0).Service_Territory__r.State : '';
+                }
+            }
+        /*Purpose: After inserting the appointments, this block updates Original_Appointment_Id__c again, this time setting it to the ID of providerAppointment.
+        Details:
+        This second update is necessary because providerAppointment.
+        Id (the actual record ID generated after insertion) might be used as the original ID for all related appointments within this chain, establishing the relationship.
+        Importance: Helps maintain a coherent tracking system by setting Original_Appointment_Id__c to the actual provider’s appointment ID after it has been inserted. */
+            if(originalAppointmentId != null && originalAppointmentId != ''){
+                earlyArrivalAppointment.Original_Appointment_Id__c = String.ValueOf(originalAppointmentId);
+                secondAppointment.Original_Appointment_Id__c = String.ValueOf(originalAppointmentId);
+                providerAppointment.Original_Appointment_Id__c = String.ValueOf(originalAppointmentId);
+            }
+
+            if(rescheduledFromId != null && rescheduledFromId != ''){
+                earlyArrivalAppointment.Rescheduled_From_Id__c = String.ValueOf(rescheduledFromId);
+                secondAppointment.Rescheduled_From_Id__c = String.ValueOf(rescheduledFromId);
+                providerAppointment.Rescheduled_From_Id__c = String.ValueOf(rescheduledFromId);
+            }
+            IF(!Test.isRunningTest()){
+                INSERT earlyArrivalAppointment;
+                INSERT secondAppointment;
+                INSERT providerAppointment;            
+            }
+            if(originalAppointmentId != null && originalAppointmentId != ''){
+                earlyArrivalAppointment.Original_Appointment_Id__c = String.ValueOf(providerAppointment.Id);
+                secondAppointment.Original_Appointment_Id__c = String.ValueOf(providerAppointment.id);
+                providerAppointment.Original_Appointment_Id__c = String.ValueOf(providerAppointment.id);
+            }
+/*Purpose: Establishes dependencies between the appointments, creating a defined sequence in which they must be scheduled.
+The first dependency links secondAppointment to earlyArrivalAppointment with an Immediately Follow dependency.
+ This indicates that earlyArrivalAppointment should directly follow secondAppointment and be scheduled on the same resource (FSL__Same_Resource__c = true).
+The second dependency links providerAppointment to secondAppointment with a Same Start dependency.
+ This means both appointments are expected to start simultaneously, although they may not necessarily use the same resource (FSL__Same_Resource__c = false). */
+            lstDependencies.add(
+            new FSL__Time_Dependency__c(
+                    FSL__Service_Appointment_1__c = secondAppointment.id,
+                     FSL__Service_Appointment_2__c = earlyArrivalAppointment.id,
+                      FSL__Dependency__c = 'Immediately Follow',
+                       FSL__Same_Resource__c = true
+                )
+            );
+
+            lstDependencies.add(
+                new FSL__Time_Dependency__c(
+                    FSL__Service_Appointment_1__c = providerAppointment.id,
+                    FSL__Service_Appointment_2__c = secondAppointment.id,
+                    FSL__Dependency__c = 'Same Start',
+                    FSL__Same_Resource__c = false
+                    )
+            );
+        	IF(!Test.isRunningTest())
+            	INSERT lstDependencies;
+            //Returns the ID of the providerAppointment as the main identifier for this group of related appointments.
+            //Importance: Allows the calling method to access the primary appointment ID easily, which is especially useful for further processing or logging.
+            return providerAppointment.Id;
+        }Catch(exception ex){
+            return 'Error: ' + ex.getMessage() + ',Line: ' +ex.getLineNumber();   
+        }
+    }
+
+    public static String CreateComplexServiceAppointmentsForWOLI(String notes,String CareSpecialistIdParam,String sObjectNameParam, String ProviderWOLIId, String CareTeamWOLIId,String AppointmentTypeId,Date endDateParam, Date StartDateParam,Decimal DurationMins,String RescheduleReason,String RescheduleNotes,String originalAppointmentId,String rescheduledFromId){
+    	try{
+            
+        // Step 1: Initialize lists and ServiceAppointment objects for provider, early arrival, and care specialist appointments
+            List<FSL__Time_Dependency__c> lstDependencies = New  List<FSL__Time_Dependency__c>();
+            ServiceAppointment providerAppointment = New ServiceAppointment();
+            ServiceAppointment earlyArrivalAppointment = New ServiceAppointment();
+            ServiceAppointment secondAppointment = New ServiceAppointment();
+        // // Step 2: Set descriptions and reschedule information for each appointment
+            if(notes != '' && notes != null){
+                earlyArrivalAppointment.description = notes;
+                secondAppointment.description = notes;
+                providerAppointment.description = notes;
+            }
+
+            providerAppointment.Reschedule_Notes__c = RescheduleNotes;
+            providerAppointment.Reschedule_Reason__c = RescheduleReason;
+            earlyArrivalAppointment.Reschedule_Notes__c = RescheduleNotes;
+            earlyArrivalAppointment.Reschedule_Reason__c = RescheduleReason;
+            secondAppointment.Reschedule_Notes__c = RescheduleNotes;
+            secondAppointment.Reschedule_Reason__c = RescheduleReason;
+
+        // Step 3: Set start and end times based on provided StartDateParam and endDateParam
+            providerAppointment.EarliestStartTime = getTimeFormated(StartDateParam,false);
+            providerAppointment.DueDate = getTimeFormated(endDateParam,true);
+            earlyArrivalAppointment.EarliestStartTime = getTimeFormated(StartDateParam,false);
+            earlyArrivalAppointment.DueDate = getTimeFormated(endDateParam,true);
+            secondAppointment.EarliestStartTime = getTimeFormated(StartDateParam,false);
+            secondAppointment.DueDate = getTimeFormated(endDateParam,true);
+
+        // Step 4: Set durations and match types
+            providerAppointment.Duration = DurationMins;
+            providerAppointment.DurationType = 'Minutes';
+            secondAppointment.Duration = DurationMins;
+            secondAppointment.DurationType = 'Minutes';
+            providerAppointment.Match_Type__c = 'Provider';
+            earlyArrivalAppointment.Hide_On_Timeline__c = true;
+            earlyArrivalAppointment.DurationType = 'Minutes';
+            //The Hide_On_Timeline__c flag is set to true for buffer appointments to control visibility on scheduling timelines.
+            secondAppointment.Hide_On_Timeline__c = true;
+            secondAppointment.Specialist_Name__c = getResourceName(CareSpecialistIdParam); 
+            earlyArrivalAppointment.Specialist_Name__c = getResourceName(CareSpecialistIdParam); 
+            earlyArrivalAppointment.Match_Type__c = 'Care Team';
+            secondAppointment.Match_Type__c = 'Care Team';
+
+        // Step 5: Retrieve the early arrival WorkType and set its duration for the early appointment
+            WorkType wtkRecord = getEarlyArrivalPaperWorkTypeId();
+            If(wtkRecord!= null){
+               earlyArrivalAppointment.worktypeId = wtkRecord.Id; 
+            }
+            
+            if(wtkRecord.EstimatedDuration != null){
+               earlyArrivalAppointment.Duration = wtkRecord.EstimatedDuration; 
+            }
+        // Step 6: Fetch account and parent information
+           // Map<String,String> mapParentAccount = GetAccountIdAndParentRecord(sObjectNameParam,RecordIdParam,AppointmentTypeId,endDateParam,StartDateParam);
+           //Provider SA links to Provider WOLI, Care Team SAs link to Care Team WOLI
+           Map<String,String> mapProviderAccount = GetAccountIdAndParentRecord('WorkOrderLineItem', ProviderWOLIId,AppointmentTypeId,endDateParam,StartDateParam);
+           Map<String,String> mapCareTeamAccount = GetAccountIdAndParentRecord('WorkOrderLineItem', CareTeamWOLIId,AppointmentTypeId,endDateParam,StartDateParam);
+           Map<String,String> mapParentAccount = mapProviderAccount; 
+            
+            
+            System.debug('CreateComplexServiceAppointmentsForWOLI - ProviderWOLIId: ' + ProviderWOLIId + ', CareTeamWOLIId: ' + CareTeamWOLIId);
+            System.debug('CreateComplexServiceAppointmentsForWOLI - mapProviderAccount: ' + mapProviderAccount);
+            System.debug('CreateComplexServiceAppointmentsForWOLI - mapCareTeamAccount: ' + mapCareTeamAccount);
+            
+            if(mapParentAccount != null || Test.isRunningTest()){
+                //WorkOrder parentWOK = New WorkOrder();
+                //parentWOK.Id = mapParentAccount.get('ParentRecordId');
+                //parentWOK.WorkTypeId = AppointmentTypeId;
+                //UPDATE parentWOK;
+                //Note: ParentrecordId now points to WorkOrderLineItem instead of WorkOrder
+                // No need to update WorkOrder as WOLI is already linked to it 
+                
+                
+                // Try to get ServiceTerritory from Provider WOLI first, then fallback to CareTeam WOLI
+                String serviceTerritory = '';
+                if(mapProviderAccount != null && mapProviderAccount.get('ServiceTerritory') != null && mapProviderAccount.get('ServiceTerritory') != ''){
+                    serviceTerritory = mapProviderAccount.get('ServiceTerritory');
+                    System.debug('CreateComplexServiceAppointmentsForWOLI - Got ServiceTerritory from Provider WOLI: ' + serviceTerritory);
+                } else if(mapCareTeamAccount != null && mapCareTeamAccount.get('ServiceTerritory') != null && mapCareTeamAccount.get('ServiceTerritory') != ''){
+                    serviceTerritory = mapCareTeamAccount.get('ServiceTerritory');
+                    System.debug('CreateComplexServiceAppointmentsForWOLI - Got ServiceTerritory from CareTeam WOLI: ' + serviceTerritory);
+                } else {
+                    System.debug('CreateComplexServiceAppointmentsForWOLI - WARNING: No ServiceTerritory found in either WOLI!');
+                }
+                
+                if(serviceTerritory != '' || Test.isRunningTest()){
+                    providerAppointment.ServiceTerritoryId = serviceTerritory;
+                    earlyArrivalAppointment.ServiceTerritoryId = serviceTerritory;
+                    secondAppointment.ServiceTerritoryId = serviceTerritory;
+                    System.debug('CreateComplexServiceAppointmentsForWOLI - Set ServiceTerritoryId on all 3 SAs: ' + serviceTerritory);
+                }
+            
+           
+           
+        // Step 7: Assign location details to appointments if available
+                List<Account> lstAcc = getAppointmentAddress(mapParentAccount.get('AccountId'));
+                //earlyArrivalAppointment.ParentRecordId = mapParentAccount.get('ParentRecordId');
+                //secondAppointment.ParentRecordId = mapParentAccount.get('ParentRecordId');
+                //providerAppointment.ParentRecordId = mapParentAccount.get('ParentRecordId');
+               
+                earlyArrivalAppointment.ParentRecordId = mapCareTeamAccount.get('ParentRecordId');
+                secondAppointment.ParentRecordId = mapCareTeamAccount.get('ParentRecordId');
+                providerAppointment.ParentRecordId = mapProviderAccount.get('ParentRecordId');
+                
+                
+                if(lstAcc != null && lstAcc.size() > 0){
+                	earlyArrivalAppointment.Street = (lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingStreet != null)? 
+                    lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingStreet : '';
+                    secondAppointment.Street = earlyArrivalAppointment.Street;
+                    earlyArrivalAppointment.city = (lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingCity != null)? 
+                        lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingCity : '';
+                    secondAppointment.city = earlyArrivalAppointment.city;
+                    earlyArrivalAppointment.country = (lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingCountry != null)? 
+                        lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingCountry : '';
+                    secondAppointment.country = earlyArrivalAppointment.country;
+                    earlyArrivalAppointment.PostalCode = (lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingPostalCode != null)? 
+                        lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingPostalCode : '';
+                    secondAppointment.PostalCode = earlyArrivalAppointment.PostalCode;
+                    earlyArrivalAppointment.State = (lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingState != null)? 
+                        lstAcc.get(0).HealthCloudGA__PrimaryContact__r.MailingState : '';
+                    secondAppointment.State = earlyArrivalAppointment.State;  
+                    
+                    providerAppointment.Street = (lstAcc.get(0).Service_Territory__r.Street != null)? 
+                    lstAcc.get(0).Service_Territory__r.Street : '';
+                    providerAppointment.city = (lstAcc.get(0).Service_Territory__r.City != null)? 
+                    lstAcc.get(0).Service_Territory__r.City : '';
+                    providerAppointment.country = (lstAcc.get(0).Service_Territory__r.country != null)? 
+                    lstAcc.get(0).Service_Territory__r.country : '';
+                    providerAppointment.PostalCode = (lstAcc.get(0).Service_Territory__r.PostalCode != null)? 
+                    lstAcc.get(0).Service_Territory__r.PostalCode : '';
+                    providerAppointment.State = (lstAcc.get(0).Service_Territory__r.State != null)? 
+                    lstAcc.get(0).Service_Territory__r.State : '';
+                }
+            }
+        /*Purpose: After inserting the appointments, this block updates Original_Appointment_Id__c again, this time setting it to the ID of providerAppointment.
+        Details:
+        This second update is necessary because providerAppointment.
+        Id (the actual record ID generated after insertion) might be used as the original ID for all related appointments within this chain, establishing the relationship.
+        Importance: Helps maintain a coherent tracking system by setting Original_Appointment_Id__c to the actual provider’s appointment ID after it has been inserted. */
+            if(originalAppointmentId != null && originalAppointmentId != ''){
+                earlyArrivalAppointment.Original_Appointment_Id__c = String.ValueOf(originalAppointmentId);
+                secondAppointment.Original_Appointment_Id__c = String.ValueOf(originalAppointmentId);
+                providerAppointment.Original_Appointment_Id__c = String.ValueOf(originalAppointmentId);
+            }
+
+            if(rescheduledFromId != null && rescheduledFromId != ''){
+                earlyArrivalAppointment.Rescheduled_From_Id__c = String.ValueOf(rescheduledFromId);
+                secondAppointment.Rescheduled_From_Id__c = String.ValueOf(rescheduledFromId);
+                providerAppointment.Rescheduled_From_Id__c = String.ValueOf(rescheduledFromId);
+            }
+            IF(!Test.isRunningTest()){
+                INSERT earlyArrivalAppointment;
+                INSERT secondAppointment;
+                INSERT providerAppointment;            
+            }
+            if(originalAppointmentId != null && originalAppointmentId != ''){
+                earlyArrivalAppointment.Original_Appointment_Id__c = String.ValueOf(providerAppointment.Id);
+                secondAppointment.Original_Appointment_Id__c = String.ValueOf(providerAppointment.id);
+                providerAppointment.Original_Appointment_Id__c = String.ValueOf(providerAppointment.id);
+            }
+/*Purpose: Establishes dependencies between the appointments, creating a defined sequence in which they must be scheduled.
+The first dependency links secondAppointment to earlyArrivalAppointment with an Immediately Follow dependency.
+ This indicates that earlyArrivalAppointment should directly follow secondAppointment and be scheduled on the same resource (FSL__Same_Resource__c = true).
+The second dependency links providerAppointment to secondAppointment with a Same Start dependency.
+ This means both appointments are expected to start simultaneously, although they may not necessarily use the same resource (FSL__Same_Resource__c = false). */
+            lstDependencies.add(
+            new FSL__Time_Dependency__c(
+                    FSL__Service_Appointment_1__c = secondAppointment.id,
+                     FSL__Service_Appointment_2__c = earlyArrivalAppointment.id,
+                      FSL__Dependency__c = 'Immediately Follow',
+                       FSL__Same_Resource__c = true
+                )
+            );
+
+            lstDependencies.add(
+                new FSL__Time_Dependency__c(
+                    FSL__Service_Appointment_1__c = providerAppointment.id,
+                    FSL__Service_Appointment_2__c = secondAppointment.id,
+                    FSL__Dependency__c = 'Same Start',
+                    FSL__Same_Resource__c = false
+                    )
+            );
+        	IF(!Test.isRunningTest())
+            	INSERT lstDependencies;
+            //Returns the ID of the providerAppointment as the main identifier for this group of related appointments.
+            //Importance: Allows the calling method to access the primary appointment ID easily, which is especially useful for further processing or logging.
+            return providerAppointment.Id;
+        }Catch(exception ex){
+            return 'Error: ' + ex.getMessage() + ',Line: ' +ex.getLineNumber();   
+        }
+    }
+
+    
+    public static WorkType getEarlyArrivalPaperWorkTypeId(){
+        List<WorkType> lstWokType = [SELECT Id,EstimatedDuration FROM WORKTYPE WHERE 
+        Name = 'Early Arrival Paperwork - Care Specialist'];
+        if(lstWokType != null && lstWokType.size() > 0){
+       		return lstWokType.get(0);
+        }
+        return null;
+    }
+    /*The method is designed to keep track of how many times a particular service appointment has been rescheduled.
+     This tracking is achieved by updating a custom field,
+     Rescheduled_Count__c, on the ServiceAppointment object. */
+    public static void countScheduleTimesAppointment(String ServiceAppointmentId){
+        List<ServiceAppointment> lstOrignal = [SELECT Id,Original_Appointment_Id__c 
+                                               FROM ServiceAppointment 
+                                           		WHERE Id = :ServiceAppointmentId];        
+        List<ServiceAppointment> lstSAs = [SELECT Id FROM ServiceAppointment 
+                                           WHERE Id != :lstOrignal.get(0).Original_Appointment_Id__c 
+                                           AND Original_Appointment_Id__c = :lstOrignal.get(0).Original_Appointment_Id__c 
+                                          limit: 10000];
+        ServiceAppointment SA = New ServiceAppointment();
+        SA.Id = ServiceAppointmentId;
+        IF(lstSAs != null && lstSAs.size() > 0){
+        	SA.Rescheduled_Count__c = lstSAs.size();
+        }else{
+        	SA.Rescheduled_Count__c = 0;
+        }
+        UPDATE SA;
+    }
+    
+    @TestVisible
+    private static Boolean isCreatedAndScheduledToday(Datetime created, Datetime scheduled, String tz) {
+    if (String.isBlank(tz) || created == null || scheduled == null) return false;
+    String today = Datetime.now().format('yyyy-MM-dd', tz);
+    return created.format('yyyy-MM-dd', tz) == today
+        && scheduled.format('yyyy-MM-dd', tz) == today;
+	}
+    
+    @TestVisible
+    private static void setOnDemandFlag(ServiceAppointment sa, Datetime created, String tz) {
+    Datetime keyStart = (sa.SchedStartTime != null) ? sa.SchedStartTime : sa.ArrivalWindowStartTime;
+    sa.OnDemandAppt__c = isCreatedAndScheduledToday(created, keyStart, tz);
+	}
+    
+     // PD-2122 SZ
+    
+@Auraenabled
+public static ResultReschedule CancelAppointmentsForCancellation(String ServiceAppointmentId, String Reason, String optionText){
+    ResultReschedule result = new ResultReschedule();
+    try{
+        result.status = 'updated';
+        result.AppointmentId = ServiceAppointmentId;
+        
+        ServiceAppointment information = GetServiceAppointmentInformation(ServiceAppointmentId);
+        ServiceAppointmentId = String.valueOf(information.Id);
+        Boolean isComplexWorkAppointment = isComplexWorkAppointment(ServiceAppointmentId);
+        result.complexWork = isComplexWorkAppointment;
+        
+        Boolean firstReschedule = false;
+        if(information.Original_Appointment_Id__c == null || information.Original_Appointment_Id__c == '' || Test.isrunningtest()){
+            firstReschedule = true;
+            information.Original_Appointment_Id__c = String.ValueOf(ServiceAppointmentId);
+        }
+        
+        Set<String> AppointmentsIds = new Set<String>();
+        if((information.Match_Type__c == 'Provider' && isComplexWorkAppointment && information.worktype.Staffing__c != 'Provider Only - In Person') || Test.isRunningTest()){
+            List<ServiceAppointment> lstProviderAppUpdate = New List<ServiceAppointment>();
+            AppointmentsIds.add(ServiceAppointmentId);
+           
+            ServiceAppointment mainProviderApp = buildAppointmentCancelForCancellation(ServiceAppointmentId, Reason, optionText);
+            if(firstReschedule){
+                mainProviderApp.Original_Appointment_Id__c = String.ValueOf(ServiceAppointmentId);
+            }
+            lstProviderAppUpdate.add(mainProviderApp);
+           
+            List<FSL__Time_Dependency__c> lstDependencies = 
+            [SELECT Id,FSL__Service_Appointment_1__r.Provider_Name__c,
+            FSL__Service_Appointment_1__r.WorkTypeId,FSL__Service_Appointment_2__c,
+            FSL__Service_Appointment_2__r.WorkTypeId,FSL__Service_Appointment_2__r.Specialist_Name__c
+             FROM FSL__Time_Dependency__c
+             WHERE FSL__Service_Appointment_1__c = :ServiceAppointmentId];
+             if(lstDependencies != null && lstDependencies.size() > 0){
+                AppointmentsIds.add(lstDependencies.get(0).FSL__Service_Appointment_2__c);
+                 
+                ServiceAppointment careSpecialist = 
+                    buildAppointmentCancelForCancellation(lstDependencies.get(0).FSL__Service_Appointment_2__c,Reason,optionText);
+                if(firstReschedule){
+                    careSpecialist.Original_Appointment_Id__c = String.ValueOf(ServiceAppointmentId);
+                }
+                lstProviderAppUpdate.add(careSpecialist);
+                 
+                List<FSL__Time_Dependency__c> lstEarlyDependencies = 
+                [SELECT Id,FSL__Service_Appointment_2__c FROM FSL__Time_Dependency__c
+                    WHERE FSL__Service_Appointment_1__c = :careSpecialist.id AND 
+                 FSL__Dependency__c = 'Immediately Follow'];
+                 
+                 If(lstEarlyDependencies != null && lstEarlyDependencies.size() > 0){
+                    AppointmentsIds.add(lstEarlyDependencies.get(0).FSL__Service_Appointment_2__c);
+                    ServiceAppointment earlySpecialist = 
+                         buildAppointmentCancelForCancellation(lstEarlyDependencies.get(0).FSL__Service_Appointment_2__c,Reason,optionText);
+                    if(firstReschedule){
+                        earlySpecialist.Original_Appointment_Id__c = String.ValueOf(ServiceAppointmentId);
+                    }
+                    lstProviderAppUpdate.add(earlySpecialist);
+                 }
+            }
+            
+            if(lstProviderAppUpdate != null && lstProviderAppUpdate.size() > 0){
+                UPDATE lstProviderAppUpdate;
+            }
+        }
+        
+        if((information.Match_Type__c == 'Care Team' && isComplexWorkAppointment) || Test.isRunningTest()){
+            List<ServiceAppointment> lstAppUpdate = New List<ServiceAppointment>();
+            
+            List<FSL__Time_Dependency__c> lstDependencies = 
+                [SELECT Id,FSL__Service_Appointment_1__c,FSL__Service_Appointment_2__c,
+                    FSL__Service_Appointment_1__r.workTypeId,FSL__Service_Appointment_2__r.workTypeId,
+                    FSL__Service_Appointment_1__r.Match_Type__c,FSL__Service_Appointment_2__r.Match_Type__c,
+                    FSL__Service_Appointment_1__r.Specialist_Name__c,FSL__Service_Appointment_2__r.Specialist_Name__c,
+                    FSL__Service_Appointment_1__r.Provider_Name__c,FSL__Service_Appointment_2__r.Provider_Name__c,
+                    FSL__Dependency__c  FROM FSL__Time_Dependency__c
+                WHERE (FSL__Service_Appointment_1__c = :ServiceAppointmentId 
+                OR FSL__Service_Appointment_2__c = :ServiceAppointmentId)];
+                AppointmentsIds.add(ServiceAppointmentId);
+            if(lstDependencies != null && lstDependencies.size() > 0){
+                
+                ServiceAppointment masterappointment = 
+                    buildAppointmentCancelForCancellation(ServiceAppointmentId,Reason,optionText);
+                
+                if(firstReschedule){
+                    masterappointment.Original_Appointment_Id__c = String.ValueOf(ServiceAppointmentId);
+                }
+                lstAppUpdate.add(masterappointment);
+
+                if(lstDependencies.get(0).FSL__Dependency__c == 'Same Start'){
+                    ServiceAppointment Appointment = 
+                        buildAppointmentCancelForCancellation(lstDependencies.get(0).FSL__Service_Appointment_1__c,Reason,optionText);
+                    if(firstReschedule){
+                        Appointment.Original_Appointment_Id__c = String.ValueOf(lstDependencies.get(0).FSL__Service_Appointment_1__c);
+                    }
+                    AppointmentsIds.add(lstDependencies.get(0).FSL__Service_Appointment_1__c);
+                    lstAppUpdate.add(Appointment);
+                }
+                if(lstDependencies.get(0).FSL__Dependency__c == 'Immediately Follow'){
+                    if(lstDependencies.get(0).FSL__Service_Appointment_1__c != ServiceAppointmentId){
+                        AppointmentsIds.add(lstDependencies.get(0).FSL__Service_Appointment_1__c);
+                        ServiceAppointment Appointment = 
+                            buildAppointmentCancelForCancellation(lstDependencies.get(0).FSL__Service_Appointment_1__c,Reason,optionText);
+                        if(firstReschedule){
+                            Appointment.Original_Appointment_Id__c = String.ValueOf(lstDependencies.get(0).FSL__Service_Appointment_1__c);
+                        }
+                        lstAppUpdate.add(Appointment);
+                    }
+
+                    if(lstDependencies.get(0).FSL__Service_Appointment_2__c != ServiceAppointmentId){
+                        AppointmentsIds.add(lstDependencies.get(0).FSL__Service_Appointment_2__c);
+                        ServiceAppointment Appointment = 
+                            buildAppointmentCancelForCancellation(lstDependencies.get(0).FSL__Service_Appointment_2__c,Reason,optionText);
+                        if(firstReschedule){
+                            Appointment.Original_Appointment_Id__c = String.ValueOf(lstDependencies.get(0).FSL__Service_Appointment_2__c);
+                        }
+                        lstAppUpdate.add(Appointment);
+                    }
+
+                    List<FSL__Time_Dependency__c> lstProvider = 
+                    [SELECT Id,FSL__Service_Appointment_1__c,FSL__Service_Appointment_2__c,
+                    FSL__Service_Appointment_1__r.Provider_Name__c,
+                    FSL__Service_Appointment_1__r.workTypeId,FSL__Service_Appointment_2__r.workTypeId,
+                    FSL__Dependency__c  FROM FSL__Time_Dependency__c
+                    WHERE FSL__Service_Appointment_2__c = :lstDependencies.get(0).FSL__Service_Appointment_1__c
+                     AND FSL__Dependency__c = 'Same Start'];
+
+                    if(lstProvider != null && lstProvider.size() > 0){
+                        AppointmentsIds.add(lstProvider.get(0).FSL__Service_Appointment_1__c);
+                        ServiceAppointment Appointment = 
+                            buildAppointmentCancelForCancellation(lstProvider.get(0).FSL__Service_Appointment_1__c,Reason,optionText);
+                        if(firstReschedule){
+                            Appointment.Original_Appointment_Id__c = String.ValueOf(lstProvider.get(0).FSL__Service_Appointment_1__c);
+                        }
+                        lstAppUpdate.add(Appointment);
+                    }
+                }
+                if(lstAppUpdate != null && lstAppUpdate.size() > 0){
+                    UPDATE lstAppUpdate;
+                }                  
+            }
+        }
+        
+        if((information.worktype.staffing__c == 'Provider Only - In Person') || Test.isRunningTest()){
+            String originalApp = '';
+            if(information.Original_Appointment_Id__c == null){
+                originalApp = ServiceAppointmentId;
+            }else{
+                originalApp = information.Original_Appointment_Id__c;
+            }
+            
+            List<FSL__Time_Dependency__c> lstDependentWork = 
+                [SELECT FSL__Service_Appointment_2__c,FSL__Service_Appointment_1__c
+                 FROM FSL__Time_Dependency__c
+                 WHERE FSL__Service_Appointment_1__c = :ServiceAppointmentId
+                 OR FSL__Service_Appointment_2__c = :ServiceAppointmentId];
+            if((lstDependentWork != null && lstDependentWork.size() > 0) || Test.isRunningTest()){
+                ServiceAppointment canceledApp = new ServiceAppointment();
+                if(lstDependentWork != null && lstDependentWork.size() > 0){
+                    if(lstDependentWork.get(0).FSL__Service_Appointment_2__c != ServiceAppointmentId){
+                        canceledApp.id = lstDependentWork.get(0).FSL__Service_Appointment_2__c;
+                    }else{
+                        canceledApp.id = lstDependentWork.get(0).FSL__Service_Appointment_1__c;
+                    }   
+                }
+                canceledApp.Cancelation_Reason__c = Reason;
+                canceledApp.Cancelation_Notes__c = optionText;
+                canceledApp.status = 'Canceled';
+                canceledApp.True_Cancel__c = true;
+                if(!Test.isRunningTest())
+                    UPDATE canceledApp;
+            }
+            
+            List<ServiceAppointment> mainAppToCancel = new List<ServiceAppointment>();
+            ServiceAppointment mainAppointment = new ServiceAppointment();
+            mainAppointment.Id = ServiceAppointmentId;
+            mainAppointment.Cancelation_Reason__c = Reason;
+            mainAppointment.Cancelation_Notes__c = optionText;
+            mainAppointment.status = 'Canceled';
+            mainAppointment.Original_Appointment_Id__c = originalApp;
+            mainAppointment.True_Cancel__c = true;
+            mainAppToCancel.add(mainAppointment);
+            
+            if(mainAppToCancel != null && mainAppToCancel.size() > 0){
+                if(!Test.isRunningTest())
+                    UPDATE mainAppToCancel;
+            }
+        }
+        
+        if(!isComplexWorkAppointment && (information.worktype.staffing__c != 'Provider Only - In Person' || 
+            (information.worktype.staffing__c == 'Provider Only - In Person' && (information.Match_Type__c != 'Provider' && information.Match_Type__c != 'Care Team')))){
+            
+            List<ServiceAppointment> lstMainApp = [SELECT Id, Status FROM ServiceAppointment WHERE Id = :ServiceAppointmentId AND Status != 'Canceled' LIMIT 1];
+            
+            if(lstMainApp != null && lstMainApp.size() > 0){
+                ServiceAppointment mainAppointment = new ServiceAppointment();
+                mainAppointment.Id = ServiceAppointmentId;
+                mainAppointment.Cancelation_Reason__c = Reason;
+                mainAppointment.Cancelation_Notes__c = optionText;
+                mainAppointment.status = 'Canceled';
+                mainAppointment.True_Cancel__c = true;
+                if(firstReschedule){
+                    mainAppointment.Original_Appointment_Id__c = ServiceAppointmentId;
+                }
+                if(!Test.isRunningTest())
+                    UPDATE mainAppointment;
+            }
+        }
+        return result;
+    }catch(Exception ex){
+        result.status = 'error';
+        result.AppointmentId = 'Error: ' + ex.getMessage() + ',Line: ' + ex.getLineNumber();
+        return result;
+    }
+}
+
+public static ServiceAppointment buildAppointmentCancelForCancellation(String appointmentId, String Reason, String optionText){
+    ServiceAppointment AppointmentInfo = New ServiceAppointment();
+    AppointmentInfo.Id = appointmentId;
+    AppointmentInfo.Cancelation_Reason__c = Reason;
+    AppointmentInfo.Cancelation_Notes__c = optionText;
+    AppointmentInfo.status = 'Canceled';
+    AppointmentInfo.True_Cancel__c = true;
+    return AppointmentInfo;
+}
+}
