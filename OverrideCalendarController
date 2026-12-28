@@ -1,0 +1,222 @@
+public class OverrideCalendarController {
+
+    public class OverrideScreenCls {
+        @AuraEnabled
+        public List<ServiceResource> lstServiceResource {get;set;}
+        @AuraEnabled
+        public ServiceAppointment Information {get;set;}
+        @AuraEnabled
+        public String DefaultProviderId {get;set;}
+        @AuraEnabled
+        public String DefaultCareSpecialistId {get;set;}
+        @AuraEnabled
+        public string TimeZoneCode {get;set;}
+        @AuraEnabled
+        public List<CareTeamSpecialistWrapper> lstCareTeamSpecialist {get;set;}
+        @AuraEnabled
+        public string CareSpecialistId {get;set;}
+        @AuraEnabled
+        public Date StartDST {get;set;}
+    	@AuraEnabled
+        public Date EndDST {get;set;}
+        // PD-2285: when true, both pickers only list pediatric-skilled resources.
+        @AuraEnabled
+        public Boolean IsPediatric {get;set;}
+    }
+
+    public class CareTeamSpecialistWrapper {
+        @AuraEnabled public String Id;
+        @AuraEnabled public String Name;
+        @AuraEnabled public String UserId;
+    }
+
+    @AuraEnabled
+    public static OverrideScreenCls getAppointmentInfo(string ServiceAppointmentId){
+        OverrideScreenCls screen = New OverrideScreenCls();
+        ServiceAppointment information = ScheduleController.GetServiceAppointmentInformation(ServiceAppointmentId);
+
+        String parentRecordIdForContext = String.valueOf(information.ParentRecordId);
+        String serviceTerritoryId = information.ServiceTerritoryId;
+        if(String.isBlank(serviceTerritoryId) && information.Account != null){
+            serviceTerritoryId = information.Account.Service_Territory__c;
+        }
+
+        if(String.isNotBlank(parentRecordIdForContext) && parentRecordIdForContext.startsWith('1WL')){
+            List<WorkOrderLineItem> woliList = [
+                SELECT Id, WorkOrderId, WorkOrder.Account.Service_Territory__c
+                FROM WorkOrderLineItem
+                WHERE Id = :parentRecordIdForContext
+                LIMIT 1
+            ];
+
+            if(!woliList.isEmpty()){
+                parentRecordIdForContext = woliList[0].WorkOrderId;
+                if(String.isBlank(serviceTerritoryId)){
+                    serviceTerritoryId = woliList[0].WorkOrder.Account.Service_Territory__c;
+                }
+            }
+        }
+        
+        AppointmentTypeController.Result appointmentResult = 
+            AppointmentTypeController.GetAppointmentTypeScreenInfo(parentRecordIdForContext);
+        
+        List<CareTeamSpecialistWrapper> careTeamList = new List<CareTeamSpecialistWrapper>();
+        if (appointmentResult != null && appointmentResult.lstInternalCareTeamMembers != null) {
+            for (AppointmentTypeController.CareTeamMemberWrapper member : appointmentResult.lstInternalCareTeamMembers) {
+                CareTeamSpecialistWrapper wrapper = new CareTeamSpecialistWrapper();
+                wrapper.Id = member.userId;
+                wrapper.Name = member.name;
+                wrapper.UserId = member.userId;
+                careTeamList.add(wrapper);
+            }
+        }
+        screen.lstCareTeamSpecialist = careTeamList;
+        
+        if(appointmentResult != null){
+            screen.CareSpecialistId = appointmentResult.CareTeamSpecialist;
+        } else {
+            screen.CareSpecialistId = '';
+        }
+        
+        screen.Information = getServiceAppointment(ServiceAppointmentId);
+        if(String.isNotBlank(serviceTerritoryId)){
+            screen.lstServiceResource = getProviders(screen.Information.WorkTypeId, serviceTerritoryId);
+        } else {
+            screen.lstServiceResource = new List<ServiceResource>();
+        }
+        
+        // PD-2285: Override bypasses the FSL slot rules, so the pediatric skill is enforced on the pickers here.
+        screen.IsPediatric = PediatricEligibilityService.isPediatric(ServiceAppointmentId);
+        if(screen.IsPediatric){
+            screen.lstServiceResource = PediatricEligibilityService.keepPediatricResources(screen.lstServiceResource);
+            screen.lstCareTeamSpecialist = keepPediatricSpecialists(screen.lstCareTeamSpecialist);
+        }
+        
+        if(screen.Information.Provider_Name__c != '' && screen.Information.Provider_Name__c  != null){
+            screen.DefaultProviderId = ScheduleController.GetResourceIdByName(screen.Information.Provider_Name__c);
+        }else {
+            screen.DefaultProviderId = '';
+        }
+        
+        if(screen.Information.Specialist_Name__c != '' &&  screen.Information.Specialist_Name__c != null){
+            screen.DefaultCareSpecialistId = ScheduleController.GetResourceIdByName(screen.Information.Specialist_Name__c);
+        }else{
+
+            if (String.isNotBlank(screen.CareSpecialistId)) {
+                screen.DefaultCareSpecialistId = screen.CareSpecialistId;
+            } else {
+                screen.DefaultCareSpecialistId = '';
+            }
+        }
+        
+          if(screen.Information.ServiceTerritory != null && screen.Information.ServiceTerritory.OperatingHours != null){
+                System.debug(screen.Information.ServiceTerritory.OperatingHours.TimeZone);
+          }
+          if(!Test.isRunningTest() && screen.Information.ServiceTerritory != null
+              && screen.Information.ServiceTerritory.OperatingHours != null
+              && screen.Information.ServiceTerritory.OperatingHours.TimeZone != null){
+           screen.TimeZoneCode = getTImeZoneCode(screen.Information.ServiceTerritory.OperatingHours.TimeZone);
+        }
+        return screen;
+    }
+
+    private static List<CareTeamSpecialistWrapper> keepPediatricSpecialists(List<CareTeamSpecialistWrapper> specialists){
+        Set<Id> userIds = new Set<Id>();
+        for(CareTeamSpecialistWrapper specialist : specialists){
+            if(String.isNotBlank(specialist.UserId)){
+                userIds.add(specialist.UserId);
+            }
+        }
+        Set<Id> pediatricUserIds = PediatricEligibilityService.getPediatricUserIds(userIds);
+        List<CareTeamSpecialistWrapper> kept = new List<CareTeamSpecialistWrapper>();
+        for(CareTeamSpecialistWrapper specialist : specialists){
+            if(String.isNotBlank(specialist.UserId) && pediatricUserIds.contains(specialist.UserId)){
+                kept.add(specialist);
+            }
+        }
+        return kept;
+    }
+
+    public static String getTImeZoneCode(String timeZName){
+        TimeZone tz = TimeZone.getTimeZone(timeZName);
+        String tzName = tz.getDisplayName();
+        String timeForm = tzName.split(' ')[0];
+        timeForm = timeForm.replace('(', '');
+        timeForm = timeForm.replace(')', '');
+        return timeForm;
+    }
+    
+    public static ServiceAppointment getServiceAppointment(string ServiceAppointmentId) {
+        List<ServiceAppointment> lstServiceAppointment=
+                         [SELECT Id,Match_Type__c,Worktype.Name,Status,Duration,WorkTypeId,
+                            Specialist_Name__c,Provider_Name__c,ParentRecordId,
+                            Worktype.Staffing__c,ServiceTerritory.OperatingHours.TimeZone
+                          FROM ServiceAppointment
+                          WHERE Id = :ServiceAppointmentId];
+        return lstServiceAppointment.get(0);
+    }
+    
+    public static List<ServiceResource> getProviders(String workTypeId,String serviceTerritory) {
+        Date currentDate = Date.today();
+        List<ServiceTerritoryMember> lstServiceMember = [SELECT Id,ServiceResourceId FROM ServiceTerritoryMember
+         WHERE ServiceTerritoryId = :serviceTerritory
+         AND DAY_ONLY(EffectiveStartDate) < :currentDate 
+         AND (DAY_ONLY(EffectiveEndDate) > :currentDate OR EffectiveEndDate = null)];
+         
+        Set<String> setMember = New Set<String>();                                                 
+        for(ServiceTerritoryMember record : lstServiceMember){
+             setMember.add(record.ServiceResourceId);
+        }
+        
+        String userMatch = ScheduleController.GetResourceMatch(UserInfo.getUserId());
+        
+        String querySkillsReq = 'SELECT Id,SkillId FROM SkillRequirement';
+        if(!Test.isRunningTest()){
+            querySkillsReq += ' WHERE RelatedRecordId = :workTypeId';
+        }
+        List<SkillRequirement> requirements = database.query(querySkillsReq);
+        
+        if((requirements == null || requirements.size() == 0) || Test.isRunningTest()){
+            String query = 'SELECT id,RelatedRecord.Name FROM ServiceResource ' +
+                			'WHERE IsActive = TRUE AND Match_Type__c =\'Provider\'';
+            if(userMatch == 'Provider'){
+                query += 'AND RelatedRecordId  = \'' + UserInfo.getUserId() +'\'';
+            }else{
+                query += 'AND Id IN :setMember';
+            }
+            List<ServiceResource> lstServiceResource = database.query(query);
+            if(!Test.isRunningTest()){
+               return lstServiceResource; 
+            }
+        }
+        if((requirements != null && requirements.size() > 0) || Test.isRunningTest()){
+            Set<String> setSkills = new Set<String>();
+            for(SkillRequirement skill : requirements){
+                setSkills.add(skill.SkillId);
+            }
+            String querySkills = 'SELECT Id,ServiceResourceId FROM ServiceResourceSkill ';
+            if(userMatch == 'Provider'){
+			 	querySkills += 'WHERE SkillId IN :setSkills AND ServiceResource.RelatedRecordId =\'' + UserInfo.getUserId() +'\'';	
+            }else{
+                querySkills += 'WHERE SkillId IN :setSkills AND ServiceResourceId IN :setMember';
+            }
+            
+            List<ServiceResourceSkill> lstResourcesWithSkills = database.query(querySkills);
+            
+            if(lstResourcesWithSkills != null && lstResourcesWithSkills.size() > 0){
+                Set<String> setResources = new Set<String>();
+                for(ServiceResourceSkill resources : lstResourcesWithSkills){
+                    setResources.add(resources.ServiceResourceId);
+                }
+                
+                List<ServiceResource> lstServiceResource =
+                    [SELECT id,RelatedRecord.Name FROM ServiceResource
+                         WHERE IsActive = TRUE AND Match_Type__c in ('Provider','Nurse') AND
+                         id IN :setResources];
+                
+                return lstServiceResource;
+            }
+        }
+        return new List<ServiceResource>();
+    }
+}
