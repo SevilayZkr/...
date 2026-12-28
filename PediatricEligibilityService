@@ -1,0 +1,147 @@
+/**
+ * Pediatric patients in scheduling (PD-2285).
+ *
+ * A patient is pediatric when their age matches the Pediatrics Age rule on their Purchaser Plan. That rule is
+ * evaluated once, in the Account.Is_Pediatric__c formula, so the record page banner, the green scheduling theme
+ * and the resource filtering can never disagree.
+ *
+ * For pediatric patients only resources holding the Pediatric skill are offered, whatever appointment type is
+ * picked: the Pediatric skill is added to the visit's line item (Select Resource), and the Override pickers are
+ * filtered here, since Override bypasses FSL. Appointment types themselves are never restricted.
+ *
+ * Queries run in system mode on purpose: this is a safety rule for who may visit a child, so it must not be
+ * skipped because the scheduler lacks field access to the plan's Pediatrics Age fields or the patient's flag.
+ */
+public inherited sharing class PediatricEligibilityService {
+    public static final String PEDIATRIC_SKILL_DEVELOPER_NAME = 'Pediatric';
+    public static final String MISSING_SKILL_MESSAGE =
+        'This patient is pediatric, but the Pediatric skill was not found. Ask your Salesforce admin to create a ' +
+        'skill with the API name "' +
+        PEDIATRIC_SKILL_DEVELOPER_NAME +
+        '".';
+
+    /**
+     * Whether the patient behind the given record is pediatric.
+     * Accepts an Account, WorkOrder, WorkOrderLineItem or ServiceAppointment Id; anything else returns false.
+     */
+    public static Boolean isPediatric(Id recordId) {
+        Id accountId = getPatientAccountId(recordId);
+        if (accountId == null) {
+            return false;
+        }
+        return getPediatricByAccount(new Set<Id>{ accountId }).get(accountId) == true;
+    }
+
+    /** Bulk form: patient Account Id -> pediatric or not, in one query. Unknown Ids are left out. */
+    public static Map<Id, Boolean> getPediatricByAccount(Set<Id> accountIds) {
+        Map<Id, Boolean> result = new Map<Id, Boolean>();
+        if (accountIds == null || accountIds.isEmpty()) {
+            return result;
+        }
+        for (Account patient : [SELECT Id, Is_Pediatric__c FROM Account WHERE Id IN :accountIds]) {
+            result.put(patient.Id, patient.Is_Pediatric__c == true);
+        }
+        return result;
+    }
+
+    @TestVisible
+    private static Id getPatientAccountId(Id recordId) {
+        if (recordId == null) {
+            return null;
+        }
+        Schema.SObjectType recordType = recordId.getSObjectType();
+        if (recordType == Account.SObjectType) {
+            return recordId;
+        }
+        if (recordType == WorkOrder.SObjectType) {
+            List<WorkOrder> workOrders = [SELECT AccountId FROM WorkOrder WHERE Id = :recordId LIMIT 1];
+            return workOrders.isEmpty() ? null : workOrders[0].AccountId;
+        }
+        if (recordType == WorkOrderLineItem.SObjectType) {
+            List<WorkOrderLineItem> lineItems = [
+                SELECT WorkOrder.AccountId
+                FROM WorkOrderLineItem
+                WHERE Id = :recordId
+                LIMIT 1
+            ];
+            return lineItems.isEmpty() ? null : lineItems[0].WorkOrder.AccountId;
+        }
+        if (recordType == ServiceAppointment.SObjectType) {
+            List<ServiceAppointment> appointments = [
+                SELECT AccountId
+                FROM ServiceAppointment
+                WHERE Id = :recordId
+                LIMIT 1
+            ];
+            return appointments.isEmpty() ? null : appointments[0].AccountId;
+        }
+        return null;
+    }
+
+    /** The Pediatric skill's Id, or null when the skill has not been created in this org. */
+    public static Id getPediatricSkillId() {
+        List<Skill> skills = [SELECT Id FROM Skill WHERE DeveloperName = :PEDIATRIC_SKILL_DEVELOPER_NAME LIMIT 1];
+        return skills.isEmpty() ? null : skills[0].Id;
+    }
+
+    /** Keeps only the service resources that currently hold the Pediatric skill, in their original order. */
+    public static List<ServiceResource> keepPediatricResources(List<ServiceResource> resources) {
+        List<ServiceResource> kept = new List<ServiceResource>();
+        if (resources == null || resources.isEmpty()) {
+            return kept;
+        }
+        Set<Id> resourceIds = new Set<Id>();
+        for (ServiceResource resource : resources) {
+            resourceIds.add(resource.Id);
+        }
+        Set<Id> pediatricResourceIds = new Set<Id>();
+        for (ServiceResourceSkill resourceSkill : activePediatricSkills(resourceIds, null)) {
+            pediatricResourceIds.add(resourceSkill.ServiceResourceId);
+        }
+        for (ServiceResource resource : resources) {
+            if (pediatricResourceIds.contains(resource.Id)) {
+                kept.add(resource);
+            }
+        }
+        return kept;
+    }
+
+    /** Of the given users, the ones whose service resource currently holds the Pediatric skill. */
+    public static Set<Id> getPediatricUserIds(Set<Id> userIds) {
+        Set<Id> pediatricUserIds = new Set<Id>();
+        if (userIds == null || userIds.isEmpty()) {
+            return pediatricUserIds;
+        }
+        for (ServiceResourceSkill resourceSkill : activePediatricSkills(null, userIds)) {
+            pediatricUserIds.add(resourceSkill.ServiceResource.RelatedRecordId);
+        }
+        return pediatricUserIds;
+    }
+
+    // Filter by resource Ids or by user Ids; exactly one of the two is passed.
+    private static List<ServiceResourceSkill> activePediatricSkills(Set<Id> resourceIds, Set<Id> userIds) {
+        Datetime now = Datetime.now();
+        if (resourceIds != null) {
+            return [
+                SELECT ServiceResourceId, ServiceResource.RelatedRecordId
+                FROM ServiceResourceSkill
+                WHERE
+                    Skill.DeveloperName = :PEDIATRIC_SKILL_DEVELOPER_NAME
+                    AND ServiceResourceId IN :resourceIds
+                    AND EffectiveStartDate <= :now
+                    AND (EffectiveEndDate = NULL
+                    OR EffectiveEndDate >= :now)
+            ];
+        }
+        return [
+            SELECT ServiceResourceId, ServiceResource.RelatedRecordId
+            FROM ServiceResourceSkill
+            WHERE
+                Skill.DeveloperName = :PEDIATRIC_SKILL_DEVELOPER_NAME
+                AND ServiceResource.RelatedRecordId IN :userIds
+                AND EffectiveStartDate <= :now
+                AND (EffectiveEndDate = NULL
+                OR EffectiveEndDate >= :now)
+        ];
+    }
+}
