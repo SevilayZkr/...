@@ -1,0 +1,306 @@
+/**
+ * PediatricEligibilityService: who is pediatric (through Account.Is_Pediatric__c and the patient's Purchaser Plan
+ * rule) and which resources hold the Pediatric skill.
+ *
+ * Skill records cannot be created in Apex, so the tests that need the Pediatric skill read the org's own
+ * (DeveloperName 'Pediatric') and fail with a clear message when it is missing.
+ */
+@IsTest
+private class PediatricEligibilityServiceTest {
+    private static final String LESS_THAN = 'Less_Than';
+    private static final String LESS_THAN_OR_EQUAL = 'Less_Than_Or_Equal';
+    private static final Datetime SKILL_START = Datetime.newInstanceGmt(2020, 1, 1, 0, 0, 0);
+
+    private static PurchaserPlan createPlan(String operator, String age) {
+        PurchaserPlan plan = new PurchaserPlan(
+            Name = 'Pediatric Test Plan',
+            Pediatrics_Age_Operator__c = operator,
+            Pediatrics_Age__c = age
+        );
+        insert plan;
+        return plan;
+    }
+
+    private static Account buildPatient(Id planId, Date birthDate, String tag) {
+        return new Account(
+            RecordTypeId = Schema.SObjectType.Account.getRecordTypeInfosByDeveloperName()
+                .get('PersonAccount')
+                .getRecordTypeId(),
+            FirstName = 'Pediatric',
+            LastName = 'Patient ' + tag,
+            PersonBirthdate = birthDate,
+            Purchaser_Plan_ID__c = planId
+        );
+    }
+
+    private static Account createPatient(Id planId, Date birthDate) {
+        Account patient = buildPatient(planId, birthDate, 'One');
+        insert patient;
+        return patient;
+    }
+
+    // Days are added on top of whole years so the Is_Pediatric__c formula's year length never decides the result.
+    private static Date birthDateForAge(Integer years) {
+        return Date.today().addYears(-years).addDays(-10);
+    }
+
+    private static Id pediatricSkillId() {
+        Id skillId = PediatricEligibilityService.getPediatricSkillId();
+        Assert.isNotNull(
+            skillId,
+            'The org must define a Skill with DeveloperName "' +
+                PediatricEligibilityService.PEDIATRIC_SKILL_DEVELOPER_NAME +
+                '" to run this test'
+        );
+        return skillId;
+    }
+
+    private static List<ServiceResource> createResources(Integer count) {
+        List<User> users = new List<User>();
+        for (Integer i = 0; i < count; i++) {
+            users.add(TestUsers.build('Standard User', 'ped' + i));
+        }
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            insert users;
+        }
+        List<ServiceResource> resources = new List<ServiceResource>();
+        for (User u : users) {
+            resources.add(
+                new ServiceResource(
+                    Name = 'Pediatric Resource ' + u.LastName,
+                    RelatedRecordId = u.Id,
+                    Match_Type__c = 'Provider',
+                    IsActive = true,
+                    ResourceType = 'T'
+                )
+            );
+        }
+        insert resources;
+        return [SELECT Id, RelatedRecordId FROM ServiceResource WHERE Id IN :resources ORDER BY Name];
+    }
+
+    // ------------------------------------------------------------------ isPediatric
+
+    @IsTest
+    static void isPediatric_childOnPlanWithRule_returnsTrue() {
+        Account patient = createPatient(createPlan(LESS_THAN_OR_EQUAL, '18').Id, birthDateForAge(10));
+
+        Test.startTest();
+        Boolean result = PediatricEligibilityService.isPediatric(patient.Id);
+        Test.stopTest();
+
+        Assert.isTrue(result, 'A 10-year-old on a "<= 18" plan is pediatric');
+    }
+
+    @IsTest
+    static void isPediatric_adultOnPlanWithRule_returnsFalse() {
+        Account patient = createPatient(createPlan(LESS_THAN_OR_EQUAL, '18').Id, birthDateForAge(25));
+
+        Test.startTest();
+        Boolean result = PediatricEligibilityService.isPediatric(patient.Id);
+        Test.stopTest();
+
+        Assert.isFalse(result, 'A 25-year-old on a "<= 18" plan is not pediatric');
+    }
+
+    @IsTest
+    static void isPediatric_ageAtThreshold_dependsOnOperator() {
+        Account onLessThan = createPatient(createPlan(LESS_THAN, '18').Id, birthDateForAge(18));
+        Account onLessThanOrEqual = createPatient(createPlan(LESS_THAN_OR_EQUAL, '18').Id, birthDateForAge(18));
+
+        Test.startTest();
+        Boolean lessThanResult = PediatricEligibilityService.isPediatric(onLessThan.Id);
+        Boolean lessThanOrEqualResult = PediatricEligibilityService.isPediatric(onLessThanOrEqual.Id);
+        Test.stopTest();
+
+        Assert.isFalse(lessThanResult, 'An 18-year-old is not under 18');
+        Assert.isTrue(lessThanOrEqualResult, 'An 18-year-old is 18 or under');
+    }
+
+    @IsTest
+    static void isPediatric_planWithoutRule_returnsFalse() {
+        Account patient = createPatient(createPlan(null, null).Id, birthDateForAge(5));
+
+        Test.startTest();
+        Boolean result = PediatricEligibilityService.isPediatric(patient.Id);
+        Test.stopTest();
+
+        Assert.isFalse(result, 'A plan with no Pediatrics Age rule makes nobody pediatric');
+    }
+
+    @IsTest
+    static void isPediatric_noBirthDateOrNoPlan_returnsFalse() {
+        Account noBirthDate = createPatient(createPlan(LESS_THAN_OR_EQUAL, '18').Id, null);
+        Account noPlan = createPatient(null, birthDateForAge(5));
+
+        Test.startTest();
+        Boolean noBirthDateResult = PediatricEligibilityService.isPediatric(noBirthDate.Id);
+        Boolean noPlanResult = PediatricEligibilityService.isPediatric(noPlan.Id);
+        Test.stopTest();
+
+        Assert.isFalse(noBirthDateResult, 'A patient without a date of birth cannot be evaluated');
+        Assert.isFalse(noPlanResult, 'A patient without a Purchaser Plan has no rule');
+    }
+
+    @IsTest
+    static void isPediatric_resolvesPatientFromWorkOrderLineItemAndAppointment() {
+        Account patient = createPatient(createPlan(LESS_THAN_OR_EQUAL, '18').Id, birthDateForAge(10));
+        WorkOrder workOrder = new WorkOrder(AccountId = patient.Id, Pricebook2Id = Test.getStandardPricebookId());
+        insert workOrder;
+        WorkOrderLineItem lineItem = new WorkOrderLineItem(WorkOrderId = workOrder.Id);
+        insert lineItem;
+        ServiceAppointment appointment = new ServiceAppointment(
+            ParentRecordId = lineItem.Id,
+            EarliestStartTime = Datetime.now(),
+            DueDate = Datetime.now().addDays(7)
+        );
+        insert appointment;
+
+        Test.startTest();
+        Boolean fromWorkOrder = PediatricEligibilityService.isPediatric(workOrder.Id);
+        Boolean fromLineItem = PediatricEligibilityService.isPediatric(lineItem.Id);
+        Boolean fromAppointment = PediatricEligibilityService.isPediatric(appointment.Id);
+        Test.stopTest();
+
+        Assert.isTrue(fromWorkOrder, 'The patient is read from the work order');
+        Assert.isTrue(fromLineItem, 'The patient is read from the line item work order');
+        Assert.isTrue(fromAppointment, 'The patient is read from the appointment');
+    }
+
+    @IsTest
+    static void isPediatric_nullOrUnsupportedRecord_returnsFalse() {
+        Test.startTest();
+        Boolean nullResult = PediatricEligibilityService.isPediatric(null);
+        Boolean userResult = PediatricEligibilityService.isPediatric(UserInfo.getUserId());
+        Test.stopTest();
+
+        Assert.isFalse(nullResult, 'No record means no patient');
+        Assert.isFalse(userResult, 'A user is not a patient record');
+    }
+
+    @IsTest
+    static void isPediatric_bulkPatients_matchEachPlanRule() {
+        Id planId = createPlan(LESS_THAN, '18').Id;
+        List<Account> patients = new List<Account>();
+        for (Integer i = 0; i < 200; i++) {
+            Integer age = Math.mod(i, 2) == 0 ? 10 : 30;
+            patients.add(buildPatient(planId, birthDateForAge(age), String.valueOf(i)));
+        }
+        insert patients;
+
+        Set<Id> patientIds = new Map<Id, Account>(patients).keySet();
+
+        Test.startTest();
+        Map<Id, Boolean> pediatricByAccount = PediatricEligibilityService.getPediatricByAccount(patientIds);
+        Test.stopTest();
+
+        Integer pediatricCount = 0;
+        for (Boolean isPediatric : pediatricByAccount.values()) {
+            if (isPediatric) {
+                pediatricCount++;
+            }
+        }
+        Assert.areEqual(200, pediatricByAccount.size(), 'Every patient gets an answer');
+        Assert.areEqual(100, pediatricCount, 'Only the 100 ten-year-olds are pediatric');
+    }
+
+    @IsTest
+    static void getPediatricByAccount_emptyInput_returnsEmptyMap() {
+        Test.startTest();
+        Map<Id, Boolean> fromNull = PediatricEligibilityService.getPediatricByAccount(null);
+        Map<Id, Boolean> fromEmpty = PediatricEligibilityService.getPediatricByAccount(new Set<Id>());
+        Test.stopTest();
+
+        Assert.isTrue(fromNull.isEmpty(), 'Null input gives an empty map');
+        Assert.isTrue(fromEmpty.isEmpty(), 'Empty input gives an empty map');
+    }
+
+    // ------------------------------------------------------------------ resource filtering
+
+    @IsTest
+    static void keepPediatricResources_keepsOnlyActiveSkillHolders_inOrder() {
+        Id skillId = pediatricSkillId();
+        List<ServiceResource> resources = createResources(3);
+        insert new List<ServiceResourceSkill>{
+            new ServiceResourceSkill(
+                ServiceResourceId = resources[0].Id,
+                SkillId = skillId,
+                EffectiveStartDate = SKILL_START
+            ),
+            new ServiceResourceSkill(
+                ServiceResourceId = resources[2].Id,
+                SkillId = skillId,
+                EffectiveStartDate = SKILL_START,
+                EffectiveEndDate = Datetime.now().addDays(-1)
+            )
+        };
+
+        Test.startTest();
+        List<ServiceResource> kept = PediatricEligibilityService.keepPediatricResources(resources);
+        Test.stopTest();
+
+        Assert.areEqual(1, kept.size(), 'Only the resource with an active Pediatric skill is kept');
+        Assert.areEqual(resources[0].Id, kept[0].Id, 'The resource with the active skill is the one kept');
+    }
+
+    @IsTest
+    static void keepPediatricResources_emptyInput_returnsEmptyList() {
+        Test.startTest();
+        List<ServiceResource> fromNull = PediatricEligibilityService.keepPediatricResources(null);
+        List<ServiceResource> fromEmpty = PediatricEligibilityService.keepPediatricResources(
+            new List<ServiceResource>()
+        );
+        Test.stopTest();
+
+        Assert.isTrue(fromNull.isEmpty(), 'Null input gives an empty list');
+        Assert.isTrue(fromEmpty.isEmpty(), 'Empty input gives an empty list');
+    }
+
+    @IsTest
+    static void keepPediatricResources_bulkResources_keepsSkillHolders() {
+        Id skillId = pediatricSkillId();
+        List<ServiceResource> resources = createResources(200);
+        List<ServiceResourceSkill> skills = new List<ServiceResourceSkill>();
+        for (Integer i = 0; i < resources.size(); i += 2) {
+            skills.add(
+                new ServiceResourceSkill(
+                    ServiceResourceId = resources[i].Id,
+                    SkillId = skillId,
+                    EffectiveStartDate = SKILL_START
+                )
+            );
+        }
+        insert skills;
+
+        Test.startTest();
+        List<ServiceResource> kept = PediatricEligibilityService.keepPediatricResources(resources);
+        Test.stopTest();
+
+        Assert.areEqual(100, kept.size(), 'Every second resource holds the Pediatric skill');
+    }
+
+    @IsTest
+    static void getPediatricUserIds_returnsUsersWhoseResourceHoldsTheSkill() {
+        Id skillId = pediatricSkillId();
+        List<ServiceResource> resources = createResources(2);
+        insert new ServiceResourceSkill(
+            ServiceResourceId = resources[0].Id,
+            SkillId = skillId,
+            EffectiveStartDate = SKILL_START
+        );
+
+        Test.startTest();
+        Set<Id> pediatricUsers = PediatricEligibilityService.getPediatricUserIds(
+            new Set<Id>{ resources[0].RelatedRecordId, resources[1].RelatedRecordId }
+        );
+        Set<Id> fromEmpty = PediatricEligibilityService.getPediatricUserIds(new Set<Id>());
+        Test.stopTest();
+
+        Assert.areEqual(
+            new Set<Id>{ resources[0].RelatedRecordId },
+            pediatricUsers,
+            'Only the skilled user is returned'
+        );
+        Assert.isTrue(fromEmpty.isEmpty(), 'No users in, no users out');
+    }
+}
