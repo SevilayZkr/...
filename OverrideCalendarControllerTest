@@ -1,0 +1,325 @@
+/**
+ * OverrideCalendarController: the override-calendar screen (appointment info, care team dropdown,
+ * default provider / specialist) and the skill-filtered provider list.
+ *
+ * Production seams under Test.isRunningTest() (OverrideCalendarController.cls L105, L147, L152, L161,
+ * L165) mean that in tests: the time-zone code is never set on the screen, SkillRequirement is read
+ * without the WorkTypeId filter, and getProviders always ends in the skill-matched branch. The tests
+ * assert that behaviour; the work-type filter itself cannot be tested without a production change.
+ */
+@IsTest
+public class OverrideCalendarControllerTest {
+
+    private static final Datetime START_AT = Datetime.newInstanceGmt(2030, 3, 5, 15, 0, 0);
+    private static final String PROGRAM = 'Aetna Arizona';
+
+    private static ServiceTerritory createTerritory(String name) {
+        OperatingHours oh = new OperatingHours(Name = name + ' Hours', TimeZone = 'America/New_York');
+        insert oh;
+        ServiceTerritory st = new ServiceTerritory(Name = name, OperatingHoursId = oh.Id, IsActive = true);
+        insert st;
+        return st;
+    }
+
+    private static Account createPatient(Id territoryId) {
+        Account acc = new Account(Name = 'Override Patient', Service_Territory__c = territoryId);
+        insert acc;
+        return acc;
+    }
+
+    private static WorkType createWorkType(String name, String staffing) {
+        WorkType wt = new WorkType(Name = name, Staffing__c = staffing, EstimatedDuration = 30);
+        insert wt;
+        return wt;
+    }
+
+    private static ServiceAppointment createAppointment(Id parentId, Id territoryId, Id workTypeId) {
+        ServiceAppointment sa = new ServiceAppointment(ParentRecordId = parentId, Subject = 'Override SA',
+            SchedStartTime = START_AT, SchedEndTime = START_AT.addHours(1), ServiceTerritoryId = territoryId, WorkTypeId = workTypeId);
+        insert sa;
+        return sa;
+    }
+
+    private static Id anySkillId() {
+        List<Skill> skills = [SELECT Id FROM Skill LIMIT 1];
+        Assert.isFalse(skills.isEmpty(), 'The org must define at least one Skill');
+        return skills[0].Id;
+    }
+
+    /** A provider in the territory since yesterday-but-one, holding the skill the work type requires. */
+    private static ServiceResource createSkilledProvider(User u, Id territoryId, Id workTypeId, Id skillId, Integer memberSinceDays) {
+        ServiceResource sr = new ServiceResource(Name = 'Override Provider ' + u.LastName, RelatedRecordId = u.Id,
+            Match_Type__c = 'Provider', IsActive = true, ResourceType = 'T');
+        insert sr;
+        insert new ServiceTerritoryMember(ServiceTerritoryId = territoryId, ServiceResourceId = sr.Id,
+            EffectiveStartDate = Date.today().addDays(memberSinceDays));
+        if ([SELECT COUNT() FROM SkillRequirement WHERE RelatedRecordId = :workTypeId AND SkillId = :skillId] == 0) {
+            insert new SkillRequirement(RelatedRecordId = workTypeId, SkillId = skillId);
+        }
+        insert new ServiceResourceSkill(ServiceResourceId = sr.Id, SkillId = skillId,
+            EffectiveStartDate = Datetime.newInstanceGmt(2020, 1, 1, 0, 0, 0));
+        return sr;
+    }
+
+    // ------------------------------------------------------------ getAppointmentInfo
+
+    @IsTest
+    static void getAppointmentInfo_noProvidersOrCareTeam_returnsAppointmentWithEmptyDefaults() {
+        ServiceTerritory st = createTerritory('Override CA');
+        Account acc = createPatient(st.Id);
+        WorkType wt = createWorkType('WT_OC_Test', 'Care Team Only - Remote');
+        ServiceAppointment sa = createAppointment(acc.Id, st.Id, wt.Id);
+
+        Test.startTest();
+        OverrideCalendarController.OverrideScreenCls screen = OverrideCalendarController.getAppointmentInfo(sa.Id);
+        Test.stopTest();
+
+        Assert.areEqual(sa.Id, screen.Information.Id, 'Returned SA should match');
+        Assert.areEqual(wt.Id, screen.Information.WorkTypeId, 'Work type is loaded');
+        Assert.areEqual(0, screen.lstServiceResource.size(), 'No provider holds a required skill');
+        Assert.areEqual(0, screen.lstCareTeamSpecialist.size(), 'No care team members exist');
+        Assert.areEqual('', screen.DefaultProviderId, 'No provider name on the SA');
+        Assert.areEqual('', screen.DefaultCareSpecialistId, 'No specialist name and no auto-selection');
+    }
+
+    @IsTest
+    static void getAppointmentInfo_noTerritoryAnywhere_returnsNoProviders() {
+        Account acc = createPatient(null);
+        ServiceAppointment sa = createAppointment(acc.Id, null, createWorkType('WT_NoST', 'Provider Only - Remote').Id);
+
+        Test.startTest();
+        OverrideCalendarController.OverrideScreenCls screen = OverrideCalendarController.getAppointmentInfo(sa.Id);
+        Test.stopTest();
+
+        Assert.areEqual(0, screen.lstServiceResource.size(), 'Without a territory no providers are looked up');
+    }
+
+    @IsTest
+    static void getAppointmentInfo_providerAndSpecialistNamesOnSa_setDefaultIds() {
+        ServiceTerritory st = createTerritory('Override Names');
+        Account acc = createPatient(st.Id);
+        WorkType wt = createWorkType('WT_Names', 'Provider Only - Remote');
+        ServiceAppointment sa = createAppointment(acc.Id, st.Id, wt.Id);
+        ServiceResource provider = createSkilledProvider(TestUsers.create('Standard User'), st.Id, wt.Id, anySkillId(), -2);
+        ServiceResource specialist = new ServiceResource(Name = 'Override Specialist', RelatedRecordId = TestUsers.create('Standard User').Id,
+            Match_Type__c = 'Care Team', IsActive = true, ResourceType = 'T');
+        insert specialist;
+        update new ServiceAppointment(Id = sa.Id, Provider_Name__c = provider.Name, Specialist_Name__c = specialist.Name);
+
+        Test.startTest();
+        OverrideCalendarController.OverrideScreenCls screen = OverrideCalendarController.getAppointmentInfo(sa.Id);
+        Test.stopTest();
+
+        Assert.areEqual(provider.Id, screen.DefaultProviderId, 'Provider_Name__c resolves to that resource');
+        Assert.areEqual(specialist.Id, screen.DefaultCareSpecialistId, 'Specialist_Name__c resolves to that resource');
+        Assert.areEqual(1, screen.lstServiceResource.size(), 'The skilled provider in the territory is offered');
+        Assert.areEqual(provider.Id, screen.lstServiceResource[0].Id, 'The skilled provider in the territory is offered');
+    }
+
+    @IsTest
+    static void getAppointmentInfo_woliParent_usesWorkOrderContextAndAccountTerritory() {
+        ServiceTerritory st = createTerritory('Override WOLI');
+        Account acc = createPatient(st.Id);
+        WorkType wt = createWorkType('WT_WOLI', 'Provider Only - In Person');
+        WorkOrder wo = new WorkOrder(AccountId = acc.Id, WorkTypeId = wt.Id, Pricebook2Id = Test.getStandardPricebookId());
+        insert wo;
+        Product2 prod = new Product2(Name = 'WOLI Prod', IsActive = true);
+        insert prod;
+        PricebookEntry pbe = new PricebookEntry(Pricebook2Id = Test.getStandardPricebookId(), Product2Id = prod.Id, UnitPrice = 5, IsActive = true);
+        insert pbe;
+        WorkOrderLineItem woli = new WorkOrderLineItem(WorkOrderId = wo.Id, WorkTypeId = wt.Id, Quantity = 1, UnitPrice = 5, PricebookEntryId = pbe.Id);
+        insert woli;
+        ServiceAppointment sa = createAppointment(woli.Id, null, wt.Id);
+        ServiceResource provider = createSkilledProvider(TestUsers.create('Standard User'), st.Id, wt.Id, anySkillId(), -2);
+
+        Test.startTest();
+        OverrideCalendarController.OverrideScreenCls screen = OverrideCalendarController.getAppointmentInfo(sa.Id);
+        Test.stopTest();
+
+        Assert.areEqual(sa.Id, screen.Information.Id, 'Returned SA should match');
+        Assert.isTrue(String.valueOf(screen.Information.ParentRecordId).startsWith('1WL'), 'The SA hangs off a work order line item');
+        Assert.areEqual(1, screen.lstServiceResource.size(), 'Territory falls back to the work order account territory');
+        Assert.areEqual(provider.Id, screen.lstServiceResource[0].Id, 'The skilled provider in that territory is offered');
+    }
+
+    @IsTest
+    static void getAppointmentInfo_nurseLedVisitFacilitator_mapsWrapperAndDefaultsSpecialist() {
+        User vfUser = TestUsers.create('Standard User');
+        ServiceTerritory st = createTerritory('Override NY');
+        Account acc = createPatient(st.Id);
+        Case cp = new Case(Subject = 'CP for VF', AccountId = acc.Id, OwnerId = UserInfo.getUserId());
+        insert cp;
+        insert new Client_Program_Default__c(Client__c = PROGRAM, Care_Model__c = 'Nurse led');
+        acc.HealthCloudGA__CarePlan__c = cp.Id;
+        acc.Patient_Program__c = PROGRAM;
+        update acc;
+
+        Contact c = new Contact(LastName = 'VF Contact', User__c = vfUser.Id);
+        insert c;
+        insert new Care_Team_Member__c(Account__c = acc.Id, Contact__c = c.Id, Role__c = 'Visit Facilitator', User__c = vfUser.Id, Care_Plan__c = cp.Id);
+        ServiceResource srVf = new ServiceResource(Name = 'SR VF Eligible', RelatedRecordId = vfUser.Id, Match_Type__c = 'Care Team', IsActive = true);
+        insert srVf;
+        insert new ServiceTerritoryMember(ServiceTerritoryId = st.Id, ServiceResourceId = srVf.Id, EffectiveStartDate = Date.today().addDays(-1));
+        ServiceAppointment sa = createAppointment(acc.Id, st.Id, createWorkType('WT_OC_Test2', 'Care Team Only - Remote').Id);
+
+        Test.startTest();
+        OverrideCalendarController.OverrideScreenCls screen = OverrideCalendarController.getAppointmentInfo(sa.Id);
+        Test.stopTest();
+
+        OverrideCalendarController.CareTeamSpecialistWrapper w;
+        for (OverrideCalendarController.CareTeamSpecialistWrapper candidate : screen.lstCareTeamSpecialist) {
+            if (candidate.Id == srVf.Id) { w = candidate; }
+        }
+        Assert.isNotNull(w, 'The eligible visit facilitator is listed');
+        Assert.areEqual(srVf.Id, screen.lstCareTeamSpecialist[0].Id, 'Nurse-led puts the visit facilitator first');
+        Assert.areEqual(srVf.Id, w.Id, 'Wrapper Id is the facilitator service resource');
+        Assert.areEqual(srVf.Id, w.UserId, 'Wrapper UserId mirrors the service resource id');
+        Assert.areEqual('VF Contact', w.Name, 'Wrapper name is the care team contact name');
+        Assert.areEqual(srVf.Id, screen.CareSpecialistId, 'Nurse-led auto-selects the visit facilitator');
+        Assert.areEqual(screen.CareSpecialistId, screen.DefaultCareSpecialistId,
+            'DefaultCareSpecialistId falls back to the auto-selection when Specialist_Name__c is blank');
+    }
+
+    // ------------------------------------------------------------- getTImeZoneCode
+
+    @IsTest
+    static void getTImeZoneCode_eastern_returnsGmtOffsetForCurrentSeason() {
+        String code = OverrideCalendarController.getTImeZoneCode('America/New_York');
+
+        Assert.isTrue(new Set<String>{ 'GMT-05:00', 'GMT-04:00' }.contains(code), 'Eastern is GMT-5 or GMT-4, got ' + code);
+    }
+
+    @IsTest
+    static void getTImeZoneCode_noDaylightSavingZone_returnsFixedOffset() {
+        Assert.areEqual('GMT+05:30', OverrideCalendarController.getTImeZoneCode('Asia/Kolkata'), 'India has a fixed half-hour offset');
+    }
+
+    // ---------------------------------------------------------------- getProviders
+
+    @IsTest
+    static void getProviders_skilledProviderInTerritory_isReturned() {
+        ServiceTerritory st = createTerritory('Override Skill');
+        WorkType wt = createWorkType('WT_Skill', 'Provider Only - In Person');
+        ServiceResource sr = createSkilledProvider(TestUsers.create('Standard User'), st.Id, wt.Id, anySkillId(), -2);
+
+        Test.startTest();
+        List<ServiceResource> result = OverrideCalendarController.getProviders(wt.Id, st.Id);
+        Test.stopTest();
+
+        Assert.areEqual(1, result.size(), 'The skilled territory member is returned');
+        Assert.areEqual(sr.Id, result[0].Id, 'The skilled territory member is returned');
+    }
+
+    @IsTest
+    static void getProviders_memberOnlyFromToday_isExcluded() {
+        ServiceTerritory st = createTerritory('Override Today');
+        WorkType wt = createWorkType('WT_Today', 'Provider Only - In Person');
+        createSkilledProvider(TestUsers.create('Standard User'), st.Id, wt.Id, anySkillId(), 0);
+
+        Test.startTest();
+        List<ServiceResource> result = OverrideCalendarController.getProviders(wt.Id, st.Id);
+        Test.stopTest();
+
+        Assert.areEqual(0, result.size(), 'Membership must have started before today');
+    }
+
+    @IsTest
+    static void getProviders_providerWithoutSkill_isExcluded() {
+        ServiceTerritory st = createTerritory('Override NoSkill');
+        WorkType wt = createWorkType('WT_NoSkill', 'Provider Only - In Person');
+        insert new SkillRequirement(RelatedRecordId = wt.Id, SkillId = anySkillId());
+        User u = TestUsers.create('Standard User');
+        ServiceResource sr = new ServiceResource(Name = 'Override Unskilled', RelatedRecordId = u.Id, Match_Type__c = 'Provider', IsActive = true);
+        insert sr;
+        insert new ServiceTerritoryMember(ServiceTerritoryId = st.Id, ServiceResourceId = sr.Id, EffectiveStartDate = Date.today().addDays(-2));
+
+        Test.startTest();
+        List<ServiceResource> result = OverrideCalendarController.getProviders(wt.Id, st.Id);
+        Test.stopTest();
+
+        Assert.areEqual(0, result.size(), 'A provider without the required skill is not offered');
+    }
+
+    @IsTest
+    static void getProviders_currentUserIsProvider_returnsOnlySelf() {
+        ServiceTerritory st = createTerritory('Override Self');
+        WorkType wt = createWorkType('WT_Self', 'Provider Only - In Person');
+        Id skillId = anySkillId();
+        User self = TestUsers.create('Standard User');
+        ServiceResource selfSr = createSkilledProvider(self, st.Id, wt.Id, skillId, -2);
+        createSkilledProvider(TestUsers.create('Standard User'), st.Id, wt.Id, skillId, -2);
+        List<ServiceResource> result;
+
+        Test.startTest();
+        System.runAs(self) {
+            result = OverrideCalendarController.getProviders(wt.Id, st.Id);
+        }
+        Test.stopTest();
+
+        Assert.areEqual(1, result.size(), 'A provider only ever sees themself');
+        Assert.areEqual(selfSr.Id, result[0].Id, 'A provider only ever sees themself');
+    }
+
+    // ------------------------------------------------------------ PD-2285 pediatric patients
+
+    private static Account createPatientOnPlan(Id territoryId, Integer ageInYears) {
+        PurchaserPlan plan = new PurchaserPlan(Name = 'Override Pediatric Plan',
+            Pediatrics_Age_Operator__c = 'Less_Than_Or_Equal', Pediatrics_Age__c = '18');
+        insert plan;
+        Account acc = new Account(
+            RecordTypeId = Schema.SObjectType.Account.getRecordTypeInfosByDeveloperName().get('PersonAccount').getRecordTypeId(),
+            FirstName = 'Override', LastName = 'Pediatric Patient', Service_Territory__c = territoryId,
+            Purchaser_Plan_ID__c = plan.Id, PersonBirthdate = Date.today().addYears(-ageInYears).addDays(-10));
+        insert acc;
+        return acc;
+    }
+
+    private static Id pediatricSkillId() {
+        Id skillId = PediatricEligibilityService.getPediatricSkillId();
+        Assert.isNotNull(skillId, 'The org must define the Pediatric skill to run this test');
+        return skillId;
+    }
+
+    private static Id nonPediatricSkillId() {
+        List<Skill> skills = [SELECT Id FROM Skill WHERE DeveloperName != :PediatricEligibilityService.PEDIATRIC_SKILL_DEVELOPER_NAME LIMIT 1];
+        Assert.isFalse(skills.isEmpty(), 'The org must define a Skill other than Pediatric');
+        return skills[0].Id;
+    }
+
+    @IsTest
+    static void getAppointmentInfo_pediatricPatient_listsOnlyPediatricProviders() {
+        ServiceTerritory st = createTerritory('Override Pediatric');
+        WorkType wt = createWorkType('WT_Pediatric', 'Provider Only - In Person');
+        Id baseSkillId = nonPediatricSkillId();
+        ServiceResource pediatricProvider = createSkilledProvider(TestUsers.create('Standard User'), st.Id, wt.Id, baseSkillId, -2);
+        createSkilledProvider(TestUsers.create('Standard User'), st.Id, wt.Id, baseSkillId, -2);
+        insert new ServiceResourceSkill(ServiceResourceId = pediatricProvider.Id, SkillId = pediatricSkillId(),
+            EffectiveStartDate = Datetime.newInstanceGmt(2020, 1, 1, 0, 0, 0));
+        ServiceAppointment sa = createAppointment(createPatientOnPlan(st.Id, 10).Id, st.Id, wt.Id);
+
+        Test.startTest();
+        OverrideCalendarController.OverrideScreenCls screen = OverrideCalendarController.getAppointmentInfo(sa.Id);
+        Test.stopTest();
+
+        Assert.isTrue(screen.IsPediatric, 'A 10-year-old on a "<= 18" plan is pediatric');
+        Assert.areEqual(1, screen.lstServiceResource.size(), 'Only the pediatric-skilled provider is listed');
+        Assert.areEqual(pediatricProvider.Id, screen.lstServiceResource[0].Id, 'The listed provider holds the Pediatric skill');
+    }
+
+    @IsTest
+    static void getAppointmentInfo_adultPatient_keepsEveryProvider() {
+        ServiceTerritory st = createTerritory('Override Adult');
+        WorkType wt = createWorkType('WT_Adult', 'Provider Only - In Person');
+        Id baseSkillId = nonPediatricSkillId();
+        createSkilledProvider(TestUsers.create('Standard User'), st.Id, wt.Id, baseSkillId, -2);
+        createSkilledProvider(TestUsers.create('Standard User'), st.Id, wt.Id, baseSkillId, -2);
+        ServiceAppointment sa = createAppointment(createPatientOnPlan(st.Id, 30).Id, st.Id, wt.Id);
+
+        Test.startTest();
+        OverrideCalendarController.OverrideScreenCls screen = OverrideCalendarController.getAppointmentInfo(sa.Id);
+        Test.stopTest();
+
+        Assert.isFalse(screen.IsPediatric, 'A 30-year-old on a "<= 18" plan is not pediatric');
+        Assert.areEqual(2, screen.lstServiceResource.size(), 'Adult patients still see every skilled provider');
+    }
+}
