@@ -120,17 +120,19 @@ public class OverrideCalendarController {
         return screen;
     }
 
+    // Despite its name, UserId holds the care team member's ServiceResource Id (AppointmentTypeController
+    // fills it that way), so the Pediatric skill is matched on service resources.
     private static List<CareTeamSpecialistWrapper> keepPediatricSpecialists(List<CareTeamSpecialistWrapper> specialists){
-        Set<Id> userIds = new Set<Id>();
+        Set<Id> resourceIds = new Set<Id>();
         for(CareTeamSpecialistWrapper specialist : specialists){
             if(String.isNotBlank(specialist.UserId)){
-                userIds.add(specialist.UserId);
+                resourceIds.add(specialist.UserId);
             }
         }
-        Set<Id> pediatricUserIds = PediatricEligibilityService.getPediatricUserIds(userIds);
+        Set<Id> pediatricResourceIds = PediatricEligibilityService.getPediatricResourceIds(resourceIds);
         List<CareTeamSpecialistWrapper> kept = new List<CareTeamSpecialistWrapper>();
         for(CareTeamSpecialistWrapper specialist : specialists){
-            if(String.isNotBlank(specialist.UserId) && pediatricUserIds.contains(specialist.UserId)){
+            if(String.isNotBlank(specialist.UserId) && pediatricResourceIds.contains(specialist.UserId)){
                 kept.add(specialist);
             }
         }
