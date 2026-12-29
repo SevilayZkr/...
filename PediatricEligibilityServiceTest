@@ -279,8 +279,9 @@ private class PediatricEligibilityServiceTest {
         Assert.areEqual(100, kept.size(), 'Every second resource holds the Pediatric skill');
     }
 
+    // The Override facilitator list holds service resource Ids, so the filter must match on those.
     @IsTest
-    static void getPediatricUserIds_returnsUsersWhoseResourceHoldsTheSkill() {
+    static void getPediatricResourceIds_returnsResourcesHoldingTheSkill() {
         Id skillId = pediatricSkillId();
         List<ServiceResource> resources = createResources(2);
         insert new ServiceResourceSkill(
@@ -290,17 +291,17 @@ private class PediatricEligibilityServiceTest {
         );
 
         Test.startTest();
-        Set<Id> pediatricUsers = PediatricEligibilityService.getPediatricUserIds(
-            new Set<Id>{ resources[0].RelatedRecordId, resources[1].RelatedRecordId }
+        Set<Id> pediatricResources = PediatricEligibilityService.getPediatricResourceIds(
+            new Set<Id>{ resources[0].Id, resources[1].Id }
         );
-        Set<Id> fromEmpty = PediatricEligibilityService.getPediatricUserIds(new Set<Id>());
+        Set<Id> fromEmpty = PediatricEligibilityService.getPediatricResourceIds(new Set<Id>());
         Test.stopTest();
 
         Assert.areEqual(
-            new Set<Id>{ resources[0].RelatedRecordId },
-            pediatricUsers,
-            'Only the skilled user is returned'
+            new Set<Id>{ resources[0].Id },
+            pediatricResources,
+            'Only the resource with the Pediatric skill is returned'
         );
-        Assert.isTrue(fromEmpty.isEmpty(), 'No users in, no users out');
+        Assert.isTrue(fromEmpty.isEmpty(), 'No resources in, no resources out');
     }
 }
